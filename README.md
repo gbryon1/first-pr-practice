@@ -12,7 +12,7 @@ slugify("Hello, World!")  # "hello-world"
 
 ## Running tests
 
-This project uses `pytest` to insure the code behaves as expected:
+This project uses `pytest` to ensure the code behaves as expected:
 
 ```bash
 pytest
