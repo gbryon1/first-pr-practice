@@ -171,7 +171,7 @@ These laws are listed in INDEX.md under other Althingi chapters (5 *Dómstólar 
 - **The agreement** usually runs **1–3 years**, with a fixed monthly payment that leaves enough to live on (art. 16). It counts as approved if no creditor objects within **2 weeks** (art. 17).
 - **Cost:** the Ombudsman bears the procedure's costs. You pay nothing to apply (art. 30).
 
-### Debt Collection Act — Innheimtulög, Act 95/2008 ([text](../text/2008095.md)) (chapter 28)
+### Debt Collection Act — Innheimtulög, Act 95/2008 ([text](../text/2008095.md)) (chapter 29)
 - **Scope:** pre-legal and intermediate collection of overdue money claims, not public taxes or court collection (Act 95/2008, art. 1). Its rules are mandatory except between businesses (art. 2).
 - **Licensing:** collectors for others need an FME licence, except lawyers, banks and public bodies (art. 3). Buying debts to collect them commercially also needs a licence (art. 5).
 - **Good collection practice** is required, and undue pressure is banned (art. 6). Goods may not be repossessed without the debtor's **written consent** or an enforcement order (art. 6 a).
