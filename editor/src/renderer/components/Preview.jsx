@@ -1,55 +1,36 @@
-import React, { useEffect, useRef } from 'react';
-import { layoutMain, clipDuration, cssFilter, fadeAlpha, fmtTime } from '../lib/project.js';
-import { drawText, drawVignette, drawFitted } from '../lib/draw.js';
+import React, { useEffect, useRef, useState } from 'react';
+import { fmtTime, clipStart, findClip } from '../lib/project.js';
+import { transformAt } from '../lib/animate.js';
+import { buildScene } from '../lib/scene.js';
+import { Compositor } from '../lib/gl/compositor.js';
+import { PreviewSources } from '../lib/sources.js';
+import { layoutText } from '../lib/draw.js';
 
 const MAX_PREVIEW = 1280;
 
-/** Keeps one <video>/<img>/<audio> element per source and drives them from the playhead. */
-function useMediaPool() {
-  const pool = useRef(new Map());
-  useEffect(() => () => { for (const el of pool.current.values()) { el.pause?.(); el.removeAttribute('src'); } }, []);
-  return (key, media, kind) => {
-    let el = pool.current.get(key);
-    if (!el) {
-      if (kind === 'image') el = new Image();
-      else {
-        el = document.createElement(kind);
-        el.preload = 'auto';
-        el.playsInline = true;
-      }
-      el.src = window.api.mediaUrl(media.path);
-      pool.current.set(key, el);
-    }
-    return el;
-  };
-}
-
-function sync(el, desired, rate, playing, volume) {
-  el.volume = Math.max(0, Math.min(1, volume));
-  if (playing) {
-    if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate;
-    if (el.paused) { el.currentTime = desired; el.play().catch(() => {}); }
-    else if (Math.abs(el.currentTime - desired) > 0.3) el.currentTime = desired;
-  } else {
-    if (!el.paused) el.pause();
-    if (!el.seeking && Math.abs(el.currentTime - desired) > 0.02) el.currentTime = desired;
-  }
-}
-
-export default function Preview({
-  project, time, setTime, playing, setPlaying, total, selectedId, setSelectedId, update, begin, commit,
-}) {
+export default function Preview({ project, time, setTime, playing, setPlaying, total, selectedId, setSelectedId, actions }) {
   const canvasRef = useRef(null);
-  const getEl = useMediaPool();
+  const boxRef = useRef(null);
+  const comp = useRef(null);
+  const sources = useRef(null);
   const live = useRef({});
-  live.current = { project, time, playing, total, selectedId };
   const clock = useRef({ t0: 0, wall0: 0, last: 0 });
-  const boxes = useRef([]);
+  const geo = useRef(new Map()); // layer id -> placement in preview pixels
+  const [glError, setGlError] = useState(null);
 
   const { width: W, height: H } = project.settings;
   const k = Math.min(1, MAX_PREVIEW / Math.max(W, H));
-  const cw = Math.round(W * k);
-  const ch = Math.round(H * k);
+  const pw = Math.round(W * k);
+  const ph = Math.round(H * k);
+  live.current = { project, time, playing, total, selectedId, pw, ph };
+
+  useEffect(() => {
+    try {
+      comp.current = new Compositor(canvasRef.current);
+    } catch (e) { setGlError(e.message); }
+    sources.current = new PreviewSources();
+    return () => { sources.current.dispose(); if (comp.current) comp.current.dispose(); };
+  }, []);
 
   useEffect(() => {
     if (playing) {
@@ -64,131 +45,128 @@ export default function Preview({
     const loop = (now) => {
       raf = requestAnimationFrame(loop);
       const s = live.current;
-      const canvas = canvasRef.current;
-      if (!canvas) return;
+      if (!comp.current) return;
       let t = s.time;
       if (s.playing) {
-        // The user moved the playhead while playing: restart the clock from there.
         if (Math.abs(s.time - clock.current.last) > 0.05) clock.current = { t0: s.time, wall0: now, last: s.time };
         t = clock.current.t0 + (now - clock.current.wall0) / 1000;
         if (t >= s.total) { t = s.total; setPlaying(false); }
         clock.current.last = t;
         setTime(t);
       }
-      render(canvas, s, t);
+      const src = sources.current;
+      src.setProject(s.project);
+      src.H = s.ph;
+      const scene = buildScene(s.project, t);
+      src.syncAll(scene, s.project, t, s.playing && t < s.total);
+      comp.current.render(scene, src, { W: s.pw, H: s.ph, background: s.project.settings.background, toScreen: true });
+      if (comp.current.frame % 90 === 0) comp.current.gc(240);
+      measure(scene, s);
+      positionBox(s);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function render(canvas, s, t) {
-    const ctx = canvas.getContext('2d');
-    const { width: CW, height: CH } = canvas;
-    const { project: p, playing: isPlaying } = s;
-    const media = new Map(p.media.map((m) => [m.id, m]));
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, CW, CH);
-
-    // Main track
-    const active = new Set();
-    const hit = layoutMain(p).find((l) => t >= l.start && t < l.end) ||
-      (t >= s.total && s.total > 0 ? layoutMain(p).at(-1) : null);
-    if (hit) {
-      const { clip, start, end } = hit;
-      const m = media.get(clip.mediaId);
-      if (m) {
-        const lt = Math.min(t, end - 1e-3) - start;
-        let src = null;
-        let sw = 0;
-        let sh = 0;
-        if (m.type === 'image') {
-          src = getEl(`img:${m.id}`, m, 'image');
-          if (src.complete) { sw = src.naturalWidth; sh = src.naturalHeight; }
-        } else {
-          src = getEl(`vid:${m.id}`, m, 'video');
-          active.add(src);
-          sync(src, clip.in + lt * clip.speed, clip.speed, isPlaying && t < s.total, clip.volume);
-          if (src.readyState >= 2) { sw = src.videoWidth; sh = src.videoHeight; }
-        }
-        ctx.save();
-        ctx.globalAlpha = fadeAlpha(lt, end - start, clip.fadeIn, clip.fadeOut);
-        ctx.filter = cssFilter(clip.adjust);
-        if (sw) drawFitted(ctx, src, sw, sh, CW, CH);
-        ctx.filter = 'none';
-        drawVignette(ctx, CW, CH, clip.adjust?.vignette);
-        ctx.restore();
+  /** Where each visible layer sits, for hit testing and the selection box. */
+  function measure(scene, s) {
+    const g = new Map();
+    const all = [...scene.main.map((l) => ({ ...l, z: 0 })), ...scene.layers.map((l, i) => ({ ...l, z: i + 1 }))];
+    for (const l of all) {
+      let sw;
+      let sh;
+      if (l.kind === 'text') {
+        const L = layoutText(l.clip, s.ph);
+        sw = L.width;
+        sh = L.height;
+      } else {
+        sw = l.media.width || s.pw;
+        sh = l.media.height || s.ph;
       }
+      const pl = comp.current.placement(l, sw, sh, s.pw, s.ph);
+      const m = pl.mat;
+      g.set(l.id, { cx: m[6] + 0.5 * (m[0] + m[3]), cy: m[7] + 0.5 * (m[1] + m[4]), w: pl.w, h: pl.h, rot: l.rotation, z: l.z });
     }
-
-    // Audio track
-    for (const c of p.tracks.audio) {
-      const m = media.get(c.mediaId);
-      if (!m) continue;
-      const dur = clipDuration(c);
-      if (t >= c.start && t < c.start + dur) {
-        const el = getEl(`aud:${c.id}:${m.id}`, m, 'audio');
-        active.add(el);
-        const lt = t - c.start;
-        sync(el, c.in + lt * c.speed, c.speed, isPlaying, c.volume * fadeAlpha(lt, dur, c.fadeIn, c.fadeOut));
-      }
-    }
-
-    // Pause every element that is not under the playhead.
-    pauseOthers(active);
-
-    // Text layers
-    boxes.current = [];
-    for (const c of p.tracks.text) {
-      if (t >= c.start && t < c.start + c.duration) {
-        const box = drawText(ctx, c, CW, CH, fadeAlpha(t - c.start, c.duration, c.fadeIn, c.fadeOut));
-        boxes.current.push({ id: c.id, ...box });
-        if (c.id === s.selectedId) {
-          ctx.save();
-          ctx.setLineDash([6, 4]);
-          ctx.strokeStyle = '#5eead4';
-          ctx.lineWidth = 2;
-          ctx.strokeRect(box.x, box.y, box.w, box.h);
-          ctx.restore();
-        }
-      }
-    }
+    geo.current = g;
   }
 
-  const allEls = useRef(new Set());
-  function pauseOthers(active) {
-    for (const el of active) allEls.current.add(el);
-    for (const el of allEls.current) if (!active.has(el) && !el.paused) el.pause();
-  }
-
-  // Drag text layers directly on the preview.
-  const onPointerDown = (e) => {
+  function positionBox(s) {
+    const box = boxRef.current;
     const canvas = canvasRef.current;
+    if (!box || !canvas) return;
+    const g = s.selectedId && geo.current.get(s.selectedId);
+    if (!g) { box.style.display = 'none'; return; }
     const r = canvas.getBoundingClientRect();
-    const sx = canvas.width / r.width;
-    const sy = canvas.height / r.height;
-    const x = (e.clientX - r.left) * sx;
-    const y = (e.clientY - r.top) * sy;
-    const hitBox = [...boxes.current].reverse().find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-    if (!hitBox) return;
-    setSelectedId(hitBox.id);
-    const clip = project.tracks.text.find((c) => c.id === hitBox.id);
-    const ox = clip.style.x;
-    const oy = clip.style.y;
-    begin();
+    const parent = box.parentElement.getBoundingClientRect();
+    const sx = r.width / s.pw;
+    box.style.display = 'block';
+    box.style.width = `${g.w * sx}px`;
+    box.style.height = `${g.h * sx}px`;
+    box.style.left = `${r.left - parent.left + g.cx * sx - (g.w * sx) / 2}px`;
+    box.style.top = `${r.top - parent.top + g.cy * sx - (g.h * sx) / 2}px`;
+    box.style.transform = `rotate(${g.rot}deg)`;
+  }
+
+  const toCanvas = (e) => {
+    const r = canvasRef.current.getBoundingClientRect();
+    const s = live.current;
+    return { x: ((e.clientX - r.left) / r.width) * s.pw, y: ((e.clientY - r.top) / r.height) * s.ph };
+  };
+
+  function hit(x, y) {
+    const items = [...geo.current.entries()].sort((a, b) => b[1].z - a[1].z);
+    for (const [id, g] of items) {
+      const a = (-g.rot * Math.PI) / 180;
+      const dx = x - g.cx;
+      const dy = y - g.cy;
+      const lx = dx * Math.cos(a) - dy * Math.sin(a);
+      const ly = dx * Math.sin(a) + dy * Math.cos(a);
+      if (Math.abs(lx) <= g.w / 2 && Math.abs(ly) <= g.h / 2) return id;
+    }
+    return null;
+  }
+
+  /** Drag on the canvas or the selection box: move, scale (corners) or rotate (knob). */
+  const startDrag = (e, mode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const s = live.current;
+    const p0 = toCanvas(e);
+    let id = s.selectedId;
+    if (mode === 'move' && e.currentTarget === canvasRef.current) {
+      id = hit(p0.x, p0.y);
+      setSelectedId(id);
+      if (!id) return;
+    }
+    const f = findClip(s.project, id);
+    const g = geo.current.get(id);
+    if (!f || !g) return;
+    const tf = transformAt(f.clip, s.time - clipStart(s.project, id));
+    actions.begin();
+    const a0 = Math.atan2(p0.y - g.cy, p0.x - g.cx);
+    const d0 = Math.hypot(p0.x - g.cx, p0.y - g.cy) || 1;
     const move = (ev) => {
-      const dx = ((ev.clientX - e.clientX) * sx) / canvas.width;
-      const dy = ((ev.clientY - e.clientY) * sy) / canvas.height;
-      update((p) => {
-        const c = p.tracks.text.find((t) => t.id === hitBox.id);
-        if (!c) return;
-        c.style.x = snapCenter(ox + dx);
-        c.style.y = snapCenter(oy + dy);
-      }, { live: true });
+      const p = toCanvas(ev);
+      if (mode === 'move') {
+        let x = tf.x + (p.x - p0.x) / s.pw;
+        let y = tf.y + (p.y - p0.y) / s.ph;
+        if (Math.abs(x - 0.5) < 0.012) x = 0.5;
+        if (Math.abs(y - 0.5) < 0.012) y = 0.5;
+        actions.setProps(id, { x, y }, { live: true });
+      } else if (mode === 'scale') {
+        const d = Math.hypot(p.x - g.cx, p.y - g.cy);
+        actions.setProps(id, { scale: Math.max(0.02, tf.scale * (d / d0)) }, { live: true });
+      } else {
+        let deg = tf.rotation + ((Math.atan2(p.y - g.cy, p.x - g.cx) - a0) * 180) / Math.PI;
+        const snap = Math.round(deg / 90) * 90;
+        if (Math.abs(deg - snap) < 4) deg = snap;
+        actions.setProps(id, { rotation: Math.round(deg * 10) / 10 }, { live: true });
+      }
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      commit();
+      actions.commit();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -197,28 +175,21 @@ export default function Preview({
   return (
     <section className="preview">
       <div className="stage">
-        <canvas
-          ref={canvasRef}
-          width={cw}
-          height={ch}
-          onPointerDown={onPointerDown}
-          className={project.tracks.main.length ? '' : 'empty'}
-        />
-        {!project.tracks.main.length && (
-          <div className="stage-empty">Import media and add it to the timeline to start editing</div>
-        )}
+        <canvas ref={canvasRef} width={pw} height={ph} onPointerDown={(e) => startDrag(e, 'move')} />
+        <div ref={boxRef} className="sel-box" onPointerDown={(e) => startDrag(e, 'move')}>
+          {['tl', 'tr', 'bl', 'br'].map((c) => <span key={c} className={`h ${c}`} onPointerDown={(e) => startDrag(e, 'scale')} />)}
+          <span className="h rot" onPointerDown={(e) => startDrag(e, 'rotate')} title="Rotate" />
+        </div>
+        {!project.tracks.main.length && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
+        {glError && <div className="stage-empty error">{glError}</div>}
       </div>
       <div className="transport">
         <span className="tc">{fmtTime(time)}</span>
         <button className="ghost icon" onClick={() => setTime(0)} title="Go to start (Home)">⏮</button>
-        <button className="play" onClick={() => setPlaying(!playing)} disabled={!total} title="Play / pause (Space)">
-          {playing ? '❚❚' : '▶'}
-        </button>
+        <button className="play" onClick={() => setPlaying(!playing)} disabled={!total} title="Play / pause (Space)">{playing ? '❚❚' : '▶'}</button>
         <button className="ghost icon" onClick={() => setTime(total)} title="Go to end (End)">⏭</button>
         <span className="tc dim">{fmtTime(total)}</span>
       </div>
     </section>
   );
 }
-
-const snapCenter = (v) => (Math.abs(v - 0.5) < 0.015 ? 0.5 : Math.max(0, Math.min(1, v)));

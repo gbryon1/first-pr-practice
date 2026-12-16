@@ -1,32 +1,53 @@
 # ClipForge
 
-A local, offline desktop video editor. Everything runs on your computer: no accounts, no uploads, no watermark.
-Built from scratch on Electron, React and FFmpeg.
+A local, offline desktop video editor with CapCut-style transitions, effects, animation, captions and AI tools.
+Everything runs on your computer: no account, no uploads, no watermark.
+Built from scratch with Electron, React, WebGL2 and FFmpeg.
 
-## Features (v0.1)
+## Features
 
-- **Import** video, photos and audio (button or drag-and-drop from your file manager). Thumbnails, timeline filmstrips and waveforms are generated locally.
-- **Magnetic main track**: drag clips to reorder, drag clip edges to trim, split at the playhead (`S`), duplicate, delete.
-- **Text layers** with presets (Title, Subtitle, Neon, Label): font, size, weight, fill/outline/box/glow colours, alignment, fade in/out. Drag the text directly in the preview to position it.
-- **Audio track** for music and voiceover: trim, move, volume, fades. Mixed under the main clips' own audio.
-- **Speed** from 0.1x to 8x, with pitch-preserving audio.
-- **Filters and adjustments**: Vivid, Mono, Noir, Faded, Warm, Cool, Dreamy, Cinematic presets, plus brightness, contrast, saturation, hue, blur and vignette sliders.
-- **Fades** (to/from black) on every clip.
-- **Canvas sizes**: 16:9, 9:16 (Shorts / Reels / TikTok), 1:1, 4:5, 4:3. Footage is letterboxed automatically.
-- **Export** H.264 MP4 at 720p / 1080p / 1440p / 4K, 24 to 60 fps, three quality levels, with progress and cancel.
-- Undo/redo, autosave, and save/open projects as `.json`.
+**Editing**
+- Magnetic main track (reorder, trim, split `S`, duplicate, delete), plus multi-row **overlay** (picture-in-picture), **text** and **audio** tracks
+- Speed 0.1x–8x, fades, undo/redo, autosave, save/open projects
+- Canvas sizes 16:9, 9:16, 1:1, 4:5, 4:3, 21:9 with **black, colour or blurred** background fill
+- Move, scale and rotate any layer directly in the preview (corner handles, rotate knob, centre snapping)
+
+**Transitions (40)**: Mix, Black/White Fade, Flash, Dissolve, Blur, Wipes, Slides, Pushes, Pull In/Out, Circle Open/Close, Box Open, Clock Wipe, Diagonal, Doors, Blinds, Checkerboard, Pixelize, Spin, Squeeze, Glitch, Ripple, Swirl, Heart, Star, Cross Zoom, Shake, RGB Split, Burn. Click the ⧓ marker between two clips, pick one, set its duration, or apply to all.
+
+**Effects (40, stackable, with intensity and speed)**: Zoom In/Out (Ken Burns), Shake, Pulse, Swing, Spin, Zoom Blur, RGB Split, Glitch, Chroma Pulse, TV Static, Scanlines, VHS, Film Grain, Old Film, B&W Flicker, 8-Bit, Halftone, Strobe Flash, Glow, Light Leak, Mirror, Kaleidoscope, Fisheye, Wave, Swirl, Pixelate, Invert, Sepia, Posterize, Duotone, Thermal, Neon Edges, Sketch, Rainbow, Cinema Bars, Split ×4/×9, Snow, Rain.
+
+**Colour**: 16 filter presets plus brightness, contrast, saturation, temperature, tint, hue, highlights, shadows, sharpen, blur and vignette.
+
+**Animation**
+- **Keyframes** for position, scale, rotation and opacity on any clip, text or sticker (◆ buttons in the inspector, diamonds on the timeline)
+- **In / Out / Loop presets**: fade, pop, zoom, slide, rotate, spin, drop-bounce, blur, flip, typewriter (text); pulse, heartbeat, wiggle, swing, float, blink, shake, rotate, jelly
+
+**Layers**: masks (linear, mirror, circle, rectangle, heart, star; feather, invert), chroma key (green screen) with spill removal, blend modes (screen, multiply, overlay, lighten, darken, add, difference, soft light), opacity.
+
+**Text & stickers**: 8 text presets, any installed font, outline, box, glow, letter spacing; 48 emoji stickers.
+
+**AI (runs locally)**
+- **Auto captions** with Whisper (tiny / base / small, 20 languages). Captions land on their own text row, styled and timed.
+- **Background removal** for people (MODNet) or any subject (RMBG-1.4): produces a cut-out you can place over any background.
+- The first use downloads the model once (40–250 MB) into the app's data folder; afterwards it works offline.
+
+**Clip tools**: reverse, stabilize (vidstab), freeze frame, extract audio, noise reduction, voice changer (chipmunk, high, deep, monster, robot, echo, hall, telephone, megaphone, underwater), restore original.
+
+**Audio**: music and sound tracks with volume and fades, voiceover recording straight onto the timeline, automatic crossfades under transitions.
+
+**Export**: H.264 or H.265 MP4, 480p to 4K, 24–60 fps, three quality levels, hardware encoding (NVIDIA NVENC, Apple VideoToolbox, Intel Quick Sync, AMD AMF) when your machine supports it.
 
 ## Run it
 
-Requires Node.js 18 or newer. FFmpeg is downloaded automatically by `npm install` (via `ffmpeg-static`), so nothing else is needed.
+Requires Node.js 18 or newer. `npm install` downloads Electron and a static FFmpeg build (with vidstab and rubberband).
 
 ```bash
 cd editor
 npm install
 npm start        # build the UI and launch the app
 npm run dev      # development mode with hot reload
-npm test         # export-engine tests (uses the bundled FFmpeg)
-npm run dist     # build an installer for your OS into release/ (.exe, .dmg or .AppImage)
+npm test         # main-process tests (audio mix, frame decoding, encoder, clip tools, AI plumbing)
+npm run dist     # build an installer into release/ (.exe, .dmg or .AppImage)
 ```
 
 ## Keyboard shortcuts
@@ -42,25 +63,32 @@ npm run dist     # build an installer for your OS into release/ (.exe, .dmg or .
 | ← / → | Step one frame (Shift: one second) |
 | Home / End | Jump to start / end |
 | Ctrl + mouse wheel | Zoom timeline |
+| Esc | Deselect |
 
 ## How it works
 
 ```
-electron/main.js         window, file dialogs, media:// protocol (streams local files to the preview)
-electron/ffmpeg.js       probe, thumbnails, filmstrips, waveforms, export runner with progress
-electron/exportGraph.js  turns a project into one FFmpeg filter_complex command (pure, unit tested)
-src/renderer/            React UI: media bin, preview, timeline, inspector, export dialog
-  lib/project.js         project data model, split/trim helpers, filter presets
-  lib/draw.js            canvas drawing shared by preview AND export (text layers)
+electron/
+  main.js          window, dialogs, media:// protocol, IPC for export, tools and AI
+  ffmpeg.js        probe, thumbnails, frame-accurate decoders, encoder, clip tools
+  audioGraph.js    FFmpeg audio mix of every clip with sound (pure, unit tested)
+  ai.js            captions + background removal orchestration
+  ai-worker.mjs    Whisper / matting models via transformers.js, off the main thread
+src/renderer/
+  lib/project.js   data model, layout (transitions overlap clips), split/trim helpers
+  lib/animate.js   keyframes and in/out/loop animation presets
+  lib/scene.js     which layers are visible at time t, with their transforms (pure)
+  lib/gl/          WebGL2 compositor and shaders: layers, effects, transitions, masks, blend modes
+  lib/sources.js   preview sources (<video> elements) and export sources (decoded frames)
+  lib/exporter.js  frame-by-frame export loop
+  components/      React UI
 ```
 
-**Preview vs export.** The preview plays your source files with `<video>` elements drawn onto a canvas, with CSS filters for colour adjustments. Export builds a single FFmpeg command that trims, retimes, scales, colour-grades, fades and concatenates every clip, overlays text, and mixes the audio. Text is drawn by the same canvas code in both cases: for export each text layer is rendered to a transparent PNG at output resolution and overlaid by FFmpeg. What you see is what you get, with any font installed on your system.
+**One renderer for preview and export.** The live preview and the exported file are drawn by the same
+WebGL2 compositor, so every effect, transition, mask and animation looks identical in both. During
+preview the compositor reads from playing `<video>` elements. During export FFmpeg decodes each clip
+frame-accurately at the timeline frame rate. The GPU composites each frame and converts it to YUV 4:2:0,
+then FFmpeg encodes it together with the audio mix.
 
-## Roadmap ideas
-
-- Transitions between clips (cross-dissolve, slide, wipe) via FFmpeg `xfade`
-- Auto-captions with a local Whisper model (whisper.cpp)
-- Picture-in-picture / overlay video track, stickers
-- Keyframe animation for position, scale and opacity
-- Background removal, stabilisation, noise reduction
-- Hardware-accelerated encoding (NVENC / VideoToolbox / QSV)
+Export speed depends on your graphics card: compositing is GPU work. On machines without GPU
+acceleration Chromium falls back to software rendering, which is much slower.

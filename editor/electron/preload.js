@@ -6,13 +6,20 @@ contextBridge.exposeInMainWorld('api', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   saveProject: (project, saveAs = false) => ipcRenderer.invoke('project:save', { project, saveAs }),
   openProject: () => ipcRenderer.invoke('project:open'),
-  exportVideo: (payload) => ipcRenderer.invoke('export:start', payload),
-  cancelExport: () => ipcRenderer.invoke('export:cancel'),
+  saveRecording: (data, ext) => ipcRenderer.invoke('recording:save', { data, ext }),
+  runTool: (payload) => ipcRenderer.invoke('tool:run', payload),
+  transcribe: (payload) => ipcRenderer.invoke('captions:transcribe', payload),
+  listEncoders: () => ipcRenderer.invoke('encoders:list'),
+  exportBegin: (opts) => ipcRenderer.invoke('export:begin', opts),
+  exportFrames: (requests) => ipcRenderer.invoke('export:frames', requests),
+  exportWrite: (data) => ipcRenderer.invoke('export:write', data),
+  exportFinish: () => ipcRenderer.invoke('export:finish'),
+  exportCancel: () => ipcRenderer.invoke('export:cancel'),
   showItem: (p) => ipcRenderer.invoke('shell:showItem', p),
-  onExportProgress: (cb) => {
+  onTaskProgress: (cb) => {
     const h = (_e, p) => cb(p);
-    ipcRenderer.on('export:progress', h);
-    return () => ipcRenderer.removeListener('export:progress', h);
+    ipcRenderer.on('task:progress', h);
+    return () => ipcRenderer.removeListener('task:progress', h);
   },
   mediaUrl: (p) => `media://local/${encodeURIComponent(p)}`,
 });

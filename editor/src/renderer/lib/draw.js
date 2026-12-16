@@ -1,68 +1,5 @@
-// Canvas drawing shared by the live preview and the exporter, so what you see is what you export.
-
-/** Draws one text clip onto ctx for a frame of size W x H. Style sizes are relative to a 1080px-tall frame. */
-export function drawText(ctx, clip, W, H, alpha = 1) {
-  const st = clip.style;
-  const s = H / 1080;
-  const size = st.fontSize * s;
-  const lines = String(clip.text || '').split('\n');
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.font = `${st.fontWeight || 700} ${size}px ${st.fontFamily}`;
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = st.align || 'center';
-  const lh = size * 1.2;
-  const widths = lines.map((l) => ctx.measureText(l).width);
-  const boxW = Math.max(1, ...widths);
-  const boxH = lines.length * lh;
-  const cx = st.x * W;
-  const cy = st.y * H;
-  const pad = size * 0.3;
-  const left = st.align === 'left' ? cx : st.align === 'right' ? cx - boxW : cx - boxW / 2;
-
-  if (st.background) {
-    ctx.fillStyle = st.background;
-    roundRect(ctx, left - pad, cy - boxH / 2 - pad * 0.6, boxW + pad * 2, boxH + pad * 1.2, size * 0.2);
-    ctx.fill();
-  }
-  lines.forEach((line, i) => {
-    const y = cy - boxH / 2 + lh * (i + 0.5);
-    if (st.shadow) {
-      ctx.shadowColor = st.shadow;
-      ctx.shadowBlur = size * 0.35;
-    }
-    if (st.stroke && st.strokeWidth > 0) {
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = st.strokeWidth * s * 2;
-      ctx.strokeStyle = st.stroke;
-      ctx.strokeText(line, cx, y);
-    }
-    ctx.fillStyle = st.color;
-    ctx.fillText(line, cx, y);
-    if (st.shadow) ctx.fillText(line, cx, y); // second pass makes the glow stronger
-    ctx.shadowBlur = 0;
-  });
-  ctx.restore();
-  return { x: left - pad, y: cy - boxH / 2 - pad * 0.6, w: boxW + pad * 2, h: boxH + pad * 1.2 };
-}
-
-export function drawVignette(ctx, W, H, amount) {
-  if (!amount) return;
-  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.25, W / 2, H / 2, Math.hypot(W, H) / 2);
-  g.addColorStop(0, 'rgba(0,0,0,0)');
-  g.addColorStop(1, `rgba(0,0,0,${0.85 * amount})`);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
-}
-
-/** Draws a source (video / image) letterboxed into W x H. */
-export function drawFitted(ctx, src, sw, sh, W, H) {
-  if (!sw || !sh) return;
-  const k = Math.min(W / sw, H / sh);
-  const w = sw * k;
-  const h = sh * k;
-  ctx.drawImage(src, (W - w) / 2, (H - h) / 2, w, h);
-}
+// Text rendering into its own canvas, shared by the preview and the exporter.
+// The canvas is drawn at the output's pixel scale; the compositor places, rotates and animates it.
 
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -74,19 +11,95 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-/** Renders each text clip to a transparent full-frame PNG for FFmpeg to overlay. */
-export async function renderTextOverlays(project, W, H) {
-  await document.fonts.ready;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
+const measureCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+
+function fontOf(st, size) {
+  return `${st.italic ? 'italic ' : ''}${st.fontWeight || 700} ${size}px ${st.fontFamily}`;
+}
+
+/** Layout of a text clip at frame height H (pixel sizes are relative to a 1080px frame). */
+export function layoutText(clip, H) {
+  const st = clip.style;
+  const s = H / 1080;
+  const size = Math.max(1, st.fontSize * s);
+  const ctx = measureCtx;
+  ctx.font = fontOf(st, size);
+  ctx.letterSpacing = `${(st.letterSpacing || 0) * s}px`;
+  const lines = String(clip.text || '').split('\n');
+  const widths = lines.map((l) => ctx.measureText(l).width);
+  const lh = size * 1.2;
+  const boxW = Math.max(1, ...widths);
+  const boxH = lines.length * lh;
+  const pad = st.background ? size * 0.3 : 0;
+  const margin = Math.ceil((st.strokeWidth || 0) * s * 2 + (st.shadow ? size * 0.6 : 0) + pad + size * 0.1);
+  return { st, s, size, lines, widths, lh, boxW, boxH, pad, margin,
+    width: Math.ceil(boxW + margin * 2), height: Math.ceil(boxH + margin * 2) };
+}
+
+/** Draws the text (optionally only the first `reveal` fraction of characters) into canvas. */
+export function drawTextCanvas(canvas, clip, H, reveal = 1) {
+  const L = layoutText(clip, H);
+  const { st, s, size, lines, widths, lh, boxW, boxH, pad, margin } = L;
+  if (canvas.width !== L.width || canvas.height !== L.height) {
+    canvas.width = L.width;
+    canvas.height = L.height;
+  }
   const ctx = canvas.getContext('2d');
-  return project.tracks.text.filter((c) => c.text.trim()).map((clip) => {
-    ctx.clearRect(0, 0, W, H);
-    drawText(ctx, clip, W, H, 1);
-    return {
-      dataUrl: canvas.toDataURL('image/png'),
-      start: clip.start, end: clip.start + clip.duration, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut,
-    };
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = fontOf(st, size);
+  ctx.letterSpacing = `${(st.letterSpacing || 0) * s}px`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const total = lines.reduce((n, l) => n + [...l].length, 0);
+  let budget = Math.round(total * Math.max(0, Math.min(1, reveal)));
+
+  if (st.background && budget > 0) {
+    ctx.fillStyle = st.background;
+    roundRect(ctx, margin - pad, margin - pad * 0.6, boxW + pad * 2, boxH + pad * 1.2, size * 0.2);
+    ctx.fill();
+  }
+  lines.forEach((line, i) => {
+    const chars = [...line];
+    const shown = chars.slice(0, Math.max(0, budget)).join('');
+    budget -= chars.length;
+    if (!shown) return;
+    const lw = widths[i];
+    const x = margin + (st.align === 'left' ? 0 : st.align === 'right' ? boxW - lw : (boxW - lw) / 2);
+    const y = margin + lh * (i + 0.5);
+    if (st.shadow) { ctx.shadowColor = st.shadow; ctx.shadowBlur = size * 0.35; }
+    if (st.stroke && st.strokeWidth > 0) {
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = st.strokeWidth * s * 2;
+      ctx.strokeStyle = st.stroke;
+      ctx.strokeText(shown, x, y);
+    }
+    ctx.fillStyle = st.color;
+    ctx.fillText(shown, x, y);
+    if (st.shadow) ctx.fillText(shown, x, y);
+    ctx.shadowBlur = 0;
   });
+  return L;
+}
+
+/** Keeps one canvas per text clip and only redraws when something visible changed. */
+export class TextCache {
+  constructor() { this.map = new Map(); }
+
+  get(clip, H, reveal) {
+    const r = Math.round(reveal * 1000) / 1000;
+    const key = `${clip.text}|${JSON.stringify(clip.style)}|${H}|${r}`;
+    let e = this.map.get(clip.id);
+    if (!e) { e = { canvas: document.createElement('canvas'), key: null, version: 0 }; this.map.set(clip.id, e); }
+    if (e.key !== key) {
+      drawTextCanvas(e.canvas, clip, H, r);
+      e.key = key;
+      e.version += 1;
+    }
+    e.used = performance.now();
+    return { source: e.canvas, width: e.canvas.width, height: e.canvas.height, version: e.version };
+  }
+
+  prune(activeIds) {
+    for (const id of this.map.keys()) if (!activeIds.has(id)) this.map.delete(id);
+  }
 }

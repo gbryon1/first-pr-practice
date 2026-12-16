@@ -4,6 +4,8 @@ import { ASPECTS } from '../lib/project.js';
 export default function TopBar({
   project, update, setAspect, undo, redo, canUndo, canRedo, onNew, onOpen, onSave, onExport, canExport,
 }) {
+  const bg = project.settings.background || 'black';
+  const bgKind = bg.startsWith('#') ? 'color' : bg;
   return (
     <header className="topbar">
       <div className="brand"><span className="logo">◆</span> ClipForge</div>
@@ -23,6 +25,20 @@ export default function TopBar({
         spellCheck={false}
       />
       <div className="spacer" />
+      <label className="aspect">
+        Background
+        <select
+          value={bgKind}
+          onChange={(e) => update((p) => { p.settings.background = e.target.value === 'color' ? '#1e293b' : e.target.value; })}
+        >
+          <option value="black">Black</option>
+          <option value="blur">Blur</option>
+          <option value="color">Colour</option>
+        </select>
+        {bgKind === 'color' && (
+          <input type="color" className="swatch" value={bg} onChange={(e) => update((p) => { p.settings.background = e.target.value; })} />
+        )}
+      </label>
       <label className="aspect">
         Canvas
         <select value={project.settings.aspect} onChange={(e) => setAspect(e.target.value)}>

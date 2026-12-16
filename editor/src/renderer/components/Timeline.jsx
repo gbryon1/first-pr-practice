@@ -1,57 +1,79 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { layoutMain, clipDuration, fmtTime } from '../lib/project.js';
+import { layoutMain, clipDuration, fmtTime, rowCount, freeDuration } from '../lib/project.js';
+import { keyframeTimes } from '../lib/animate.js';
+import { TRANSITIONS } from '../lib/catalog.js';
 
 const MEDIA_TYPE = 'application/x-clipforge-media';
 const STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+const LABEL = 78;
+const ROW_H = { text: 28, overlay: 42, main: 66, audio: 40 };
 
-/** Pointer drag helper: calls move(dx, ev) while dragging, up(moved) on release. */
 function drag(e, move, up) {
   e.preventDefault();
   e.stopPropagation();
   const x0 = e.clientX;
+  const y0 = e.clientY;
   let moved = false;
   const onMove = (ev) => {
     const dx = ev.clientX - x0;
-    if (!moved && Math.abs(dx) < 3) return;
+    if (!moved && Math.abs(dx) < 3 && Math.abs(ev.clientY - y0) < 3) return;
     moved = true;
     move(dx, ev);
   };
   const onUp = (ev) => {
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
-    up && up(moved, ev);
+    if (up) up(moved, ev);
   };
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
 }
 
+const rowUnder = (ev, track) => {
+  const el = document.elementsFromPoint(ev.clientX, ev.clientY).find((n) => n.dataset && n.dataset.track === track && n.dataset.row !== undefined);
+  return el ? Number(el.dataset.row) : null;
+};
+
+const clash = (clips, track, c, row, start) => clips.some((o) => o.id !== c.id && (o.row ?? 0) === row &&
+  start < o.start + freeDuration(track, o) - 1e-3 && o.start < start + freeDuration(track, c) - 1e-3);
+
 export default function Timeline({
   project, time, setTime, end, selectedId, setSelectedId, update, begin, commit, zoom, setZoom,
-  onSplit, onDelete, onDuplicate, onAddText, onDropMedia, onFiles, playing,
+  onSplit, onDelete, onDuplicate, onAddText, onDropMedia, onFiles, playing, onTransition,
 }) {
   const pps = zoom;
   const scrollRef = useRef(null);
   const contentRef = useRef(null);
-  const [reorder, setReorder] = useState(null); // { id, dx, index }
-  const [dropHint, setDropHint] = useState(null); // { track, x }
+  const [reorder, setReorder] = useState(null);
+  const [dropHint, setDropHint] = useState(null);
   const media = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
   const layout = useMemo(() => layoutMain(project), [project]);
   const width = Math.max((end + 20) * pps, 1200);
 
   const timeAt = (clientX) => {
     const r = contentRef.current.getBoundingClientRect();
-    return Math.max(0, (clientX - r.left) / pps);
+    return Math.max(0, (clientX - r.left - LABEL) / pps);
   };
 
-  // Keep the playhead in view while playing.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !playing) return;
     const x = time * pps;
-    if (x > el.scrollLeft + el.clientWidth - 60 || x < el.scrollLeft) el.scrollLeft = Math.max(0, x - 80);
+    const view = el.clientWidth - LABEL;
+    if (x > el.scrollLeft + view - 60 || x < el.scrollLeft) el.scrollLeft = Math.max(0, x - 80);
   }, [time, playing, pps]);
 
-  // Ctrl/Cmd + wheel zooms around the pointer.
+  // Keep the main track in view when text / overlay rows are added above it.
+  const textRows = rowCount(project.tracks.text);
+  const overlayRows = rowCount(project.tracks.overlay);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const mainTop = 24 + (textRows + 1) * ROW_H.text + (overlayRows + 1) * ROW_H.overlay;
+    const want = mainTop + ROW_H.main + ROW_H.audio - el.clientHeight;
+    if (el.scrollTop < want || el.scrollTop > mainTop - 24) el.scrollTop = Math.max(0, want);
+  }, [textRows, overlayRows]);
+
   useEffect(() => {
     const el = scrollRef.current;
     const onWheel = (e) => {
@@ -62,19 +84,19 @@ export default function Timeline({
       setZoom(next);
       requestAnimationFrame(() => {
         const r = el.getBoundingClientRect();
-        el.scrollLeft = t * next - (e.clientX - r.left);
+        el.scrollLeft = t * next - (e.clientX - r.left - LABEL);
       });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   });
 
-  // Snap targets: start, playhead, every clip edge (except the one being dragged).
   const snapper = (selfId) => {
     const pts = [0, time];
     layout.forEach((l) => { pts.push(l.start, l.end); });
-    project.tracks.text.forEach((c) => { if (c.id !== selfId) pts.push(c.start, c.start + c.duration); });
-    project.tracks.audio.forEach((c) => { if (c.id !== selfId) pts.push(c.start, c.start + clipDuration(c)); });
+    for (const tr of ['overlay', 'text', 'audio']) {
+      project.tracks[tr].forEach((c) => { if (c.id !== selfId) pts.push(c.start, c.start + freeDuration(tr, c)); });
+    }
     const th = 8 / pps;
     return (v) => {
       let best = v;
@@ -90,7 +112,7 @@ export default function Timeline({
     drag(e, (_dx, ev) => setTime(Math.min(end, timeAt(ev.clientX))));
   };
 
-  // ---------- main track ----------
+  // ---------- main track
   const mainDown = (e, l, index) => {
     if (e.button !== 0) return;
     setSelectedId(l.clip.id);
@@ -129,84 +151,151 @@ export default function Timeline({
     }, () => commit());
   };
 
-  // ---------- free tracks (text / audio) ----------
+  // ---------- free tracks (overlay / text / audio)
   const freeDown = (e, track, clip, mode) => {
     if (e.button !== 0) return;
     setSelectedId(clip.id);
     const orig = structuredClone(clip);
-    const dur = track === 'text' ? clip.duration : clipDuration(clip);
+    const dur = freeDuration(track, clip);
     const snap = snapper(clip.id);
-    const m = track === 'audio' ? media.get(clip.mediaId) : null;
+    const m = track !== 'text' ? media.get(clip.mediaId) : null;
+    const maxOut = m?.type === 'image' ? 3600 : (m?.duration ?? orig.out);
     begin();
-    drag(e, (dx) => {
+    drag(e, (dx, ev) => {
       const dt = dx / pps;
       update((p) => {
-        const c = p.tracks[track].find((x) => x.id === clip.id);
+        const list = p.tracks[track];
+        const c = list.find((x) => x.id === clip.id);
         if (!c) return;
         if (mode === 'move') {
           let s = Math.max(0, orig.start + dt);
           const a = snap(s);
           const b = snap(s + dur);
           if (a.d <= b.d && a.d !== Infinity) s = a.v; else if (b.d !== Infinity) s = b.v - dur;
-          c.start = Math.max(0, s);
+          s = Math.max(0, s);
+          const want = rowUnder(ev, track);
+          let row = c.row ?? 0;
+          if (want !== null && !clash(list, track, c, want, s)) row = want;
+          if (clash(list, track, c, row, s)) return;
+          c.start = s;
+          c.row = row;
         } else if (track === 'text') {
           const oEnd = orig.start + orig.duration;
           if (mode === 'l') {
             const s = Math.max(0, Math.min(oEnd - 0.1, snap(orig.start + dt).v));
-            c.start = s; c.duration = oEnd - s;
-          } else {
-            c.duration = Math.max(0.1, snap(oEnd + dt).v - orig.start);
-          }
+            c.start = s;
+            c.duration = oEnd - s;
+          } else c.duration = Math.max(0.1, snap(oEnd + dt).v - orig.start);
         } else if (mode === 'l') {
           let d = Math.max(dt, -orig.in / orig.speed, -orig.start);
           d = Math.min(d, (orig.out - orig.in) / orig.speed - 0.1);
           c.in = orig.in + d * orig.speed;
           c.start = orig.start + d;
         } else {
-          c.out = Math.min(m?.duration ?? orig.out, Math.max(orig.in + 0.1, orig.out + dt * orig.speed));
+          c.out = Math.min(maxOut, Math.max(orig.in + 0.1, orig.out + dt * orig.speed));
         }
       }, { live: true });
     }, () => commit());
   };
 
-  // ---------- drops ----------
-  const dragOver = (track) => (e) => {
+  // ---------- drops
+  const dragOver = (track, row) => (e) => {
     const isMedia = e.dataTransfer.types.includes(MEDIA_TYPE);
     if (!isMedia && !e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
-    setDropHint({ track, x: timeAt(e.clientX) * pps });
+    setDropHint({ track, row, x: timeAt(e.clientX) * pps });
   };
-  const drop = (track) => (e) => {
+  const drop = (track, row) => (e) => {
     e.preventDefault();
     setDropHint(null);
     if (e.dataTransfer.files.length) { onFiles(e.dataTransfer.files); return; }
     const m = media.get(e.dataTransfer.getData(MEDIA_TYPE));
     if (!m) return;
     const t = timeAt(e.clientX);
-    if (track === 'audio') {
-      if (m.hasAudio) onDropMedia(m, { track: 'audio', start: t });
-    } else if (m.type !== 'audio') {
+    if (track === 'audio' || m.type === 'audio') {
+      if (m.hasAudio) onDropMedia(m, { track: 'audio', start: t, row: track === 'audio' ? row : undefined });
+    } else if (track === 'overlay') {
+      onDropMedia(m, { track: 'overlay', start: t, row });
+    } else {
       let idx = 0;
       layout.forEach((o) => { if ((o.start + o.end) / 2 < t) idx += 1; });
       onDropMedia(m, { index: idx });
-    } else {
-      onDropMedia(m, { track: 'audio', start: t });
     }
   };
 
-  // Where the dragged clip would land, measured along the other clips.
-  const insertX = (r) => layout
-    .filter((o) => o.clip.id !== r.id)
-    .slice(0, r.index)
-    .reduce((sum, o) => sum + (o.end - o.start), 0);
+  const insertX = (r) => layout.filter((o) => o.clip.id !== r.id).slice(0, r.index)
+    .reduce((sum, o) => sum + (o.end - o.start - o.transitionOut), 0);
 
-  // ---------- ruler ----------
   const step = STEPS.find((s) => s * pps >= 70) || 600;
   const ticks = [];
   for (let t = 0; t * pps < width; t += step) ticks.push(t);
 
-  const dropMarker = (track) => (dropHint && dropHint.track === track
-    ? <div className="drop-marker" style={{ left: dropHint.x }} /> : null);
+  const visualBg = (m, c) => {
+    const sp = c.speed || 1;
+    if (m.type === 'video' && m.strip) {
+      return { backgroundImage: `url(${m.strip})`, backgroundSize: `${(m.duration / sp) * pps}px 100%`, backgroundPositionX: `${-(c.in / sp) * pps}px` };
+    }
+    return m.thumb ? { backgroundImage: `url(${m.thumb})`, backgroundSize: 'auto 100%', backgroundRepeat: 'repeat-x' } : {};
+  };
+
+  const diamonds = (c) => (c.id === selectedId ? keyframeTimes(c).map((t) => (
+    <span key={t} className="kf" style={{ left: t * pps }} title={`Keyframe at ${t.toFixed(2)}s`} />
+  )) : null);
+
+  const badges = (c) => (
+    <>
+      {c.speed && c.speed !== 1 && <em> {c.speed}x</em>}
+      {c.effects?.length > 0 && <em className="fxb"> fx{c.effects.length > 1 ? c.effects.length : ''}</em>}
+      {c.filter && c.filter !== 'None' && <em> · {c.filter}</em>}
+      {c.matteMediaId && <em> · cutout</em>}
+      {c.reversed && <em> · reversed</em>}
+    </>
+  );
+
+  const freeClip = (track, c) => {
+    const m = track !== 'text' ? media.get(c.mediaId) || {} : null;
+    const w = freeDuration(track, c) * pps;
+    const cls = track === 'text' ? (c.kind === 'sticker' ? 'sticker-clip' : c.kind === 'caption' ? 'caption-clip' : 'text-clip') : `${track}-clip`;
+    return (
+      <div
+        key={c.id}
+        className={`clip ${cls} ${selectedId === c.id ? 'selected' : ''}`}
+        style={{ left: c.start * pps, width: Math.max(4, w) }}
+        onPointerDown={(e) => freeDown(e, track, c, 'move')}
+        data-clip={c.id}
+      >
+        {track === 'overlay' && <div className="strip" style={visualBg(m, c)} />}
+        {track === 'audio' && m.wave && <div className="wave full" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / c.speed) * pps}px 100%`, backgroundPositionX: `${-(c.in / c.speed) * pps}px` }} />}
+        <div className="handle l" onPointerDown={(e) => freeDown(e, track, c, 'l')} />
+        <span className="clip-label">
+          {track === 'text' ? `${c.kind === 'sticker' ? '' : 'T '}${String(c.text).split('\n')[0]}` : track === 'audio' ? `♪ ${m.name}` : m.name}
+          {track !== 'audio' && badges(c)}
+        </span>
+        {diamonds(c)}
+        <div className="handle r" onPointerDown={(e) => freeDown(e, track, c, 'r')} />
+      </div>
+    );
+  };
+
+  const rowsFor = (track) => {
+    const n = rowCount(project.tracks[track]) + 1;
+    const rows = Array.from({ length: n }, (_, i) => i);
+    return track === 'audio' ? rows : rows.reverse();
+  };
+
+  const rowEl = (track, row) => (
+    <div className="tl-row" key={`${track}${row}`}>
+      <div className={`tl-label ${track}`} style={{ height: ROW_H[track] }}>{row === (track === 'audio' ? 0 : rowsFor(track)[0]) ? { text: 'Text', overlay: 'Overlay', audio: 'Audio' }[track] : ''}</div>
+      <div
+        className={`track ${track}`} style={{ width, height: ROW_H[track] }}
+        data-track={track} data-row={row}
+        onPointerDown={scrub} onDragOver={dragOver(track, row)} onDrop={drop(track, row)} onDragLeave={() => setDropHint(null)}
+      >
+        {project.tracks[track].filter((c) => (c.row ?? 0) === row).map((c) => freeClip(track, c))}
+        {dropHint && dropHint.track === track && dropHint.row === row && <div className="drop-marker" style={{ left: dropHint.x }} />}
+      </div>
+    </div>
+  );
 
   return (
     <section className="timeline">
@@ -223,102 +312,69 @@ export default function Timeline({
           <span>＋</span>
         </label>
       </div>
-      <div className="tl-body">
-        <div className="tl-labels">
-          <div className="ruler-spacer" />
-          <div className="label text">Text</div>
-          <div className="label main">Main</div>
-          <div className="label audio">Audio</div>
-        </div>
-        <div className="tl-scroll" ref={scrollRef}>
-          <div className="tl-content" ref={contentRef} style={{ width }}>
-            <div className="ruler" onPointerDown={scrub}>
-              {ticks.map((t) => (
-                <div key={t} className="tick" style={{ left: t * pps }}>
-                  <span>{fmtTime(t, step < 1)}</span>
-                </div>
-              ))}
+      <div className="tl-scroll" ref={scrollRef}>
+        <div className="tl-content" ref={contentRef} style={{ width: width + LABEL }}>
+          <div className="tl-row ruler-row">
+            <div className="tl-label corner" />
+            <div className="ruler" style={{ width }} onPointerDown={scrub}>
+              {ticks.map((t) => <div key={t} className="tick" style={{ left: t * pps }}><span>{fmtTime(t, step < 1)}</span></div>)}
             </div>
+          </div>
 
-            {/* Text track */}
-            <div className="track text" onPointerDown={scrub} onDragOver={dragOver('text')} onDrop={drop('text')}>
-              {project.tracks.text.map((c) => (
-                <div
-                  key={c.id}
-                  className={`clip text-clip ${selectedId === c.id ? 'selected' : ''}`}
-                  style={{ left: c.start * pps, width: Math.max(4, c.duration * pps) }}
-                  onPointerDown={(e) => freeDown(e, 'text', c, 'move')}
-                >
-                  <div className="handle l" onPointerDown={(e) => freeDown(e, 'text', c, 'l')} />
-                  <span className="clip-label">T {c.text.split('\n')[0]}</span>
-                  <div className="handle r" onPointerDown={(e) => freeDown(e, 'text', c, 'r')} />
-                </div>
-              ))}
-            </div>
+          {rowsFor('text').map((r) => rowEl('text', r))}
+          {rowsFor('overlay').map((r) => rowEl('overlay', r))}
 
-            {/* Main track */}
-            <div className="track main" onPointerDown={scrub} onDragOver={dragOver('main')} onDrop={drop('main')}
-              onDragLeave={() => setDropHint(null)}>
+          <div className="tl-row">
+            <div className="tl-label main" style={{ height: ROW_H.main }}>Main</div>
+            <div className="track main" style={{ width, height: ROW_H.main }} data-track="main"
+              onPointerDown={scrub} onDragOver={dragOver('main', 0)} onDrop={drop('main', 0)} onDragLeave={() => setDropHint(null)}>
               {layout.length === 0 && <div className="track-hint">Drag clips here</div>}
               {layout.map((l, i) => {
                 const m = media.get(l.clip.mediaId) || {};
-                const sp = l.clip.speed;
-                const bg = m.type === 'video' && m.strip
-                  ? { backgroundImage: `url(${m.strip})`, backgroundSize: `${(m.duration / sp) * pps}px 100%`, backgroundPositionX: `${-(l.clip.in / sp) * pps}px` }
-                  : m.thumb ? { backgroundImage: `url(${m.thumb})`, backgroundSize: 'auto 100%', backgroundRepeat: 'repeat-x' } : {};
                 const dragging = reorder && reorder.id === l.clip.id;
                 return (
-                  <React.Fragment key={l.clip.id}>
-                    <div
-                      className={`clip main-clip ${selectedId === l.clip.id ? 'selected' : ''} ${dragging ? 'dragging' : ''}`}
-                      style={{ left: l.start * pps, width: Math.max(4, (l.end - l.start) * pps), transform: dragging ? `translateX(${reorder.dx}px)` : undefined }}
-                      onPointerDown={(e) => mainDown(e, l, i)}
-                    >
-                      <div className="strip" style={bg} />
-                      {m.wave && m.type === 'video' && l.clip.volume > 0 && (
-                        <div className="wave" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / sp) * pps}px 100%`, backgroundPositionX: `${-(l.clip.in / sp) * pps}px` }} />
-                      )}
-                      <div className="handle l" onPointerDown={(e) => trimMain(e, l, i, 'l')} />
-                      <span className="clip-label">
-                        {m.name || 'missing media'}
-                        {sp !== 1 && <em> {sp}x</em>}
-                        {l.clip.filter && l.clip.filter !== 'None' && <em> · {l.clip.filter}</em>}
-                      </span>
-                      <span className="clip-dur">{fmtTime(l.end - l.start)}</span>
-                      <div className="handle r" onPointerDown={(e) => trimMain(e, l, i, 'r')} />
-                    </div>
-                  </React.Fragment>
-                );
-              })}
-              {reorder && <div className="insert-marker" style={{ left: insertX(reorder) * pps }} />}
-              {dropMarker('main')}
-            </div>
-
-            {/* Audio track */}
-            <div className="track audio" onPointerDown={scrub} onDragOver={dragOver('audio')} onDrop={drop('audio')}
-              onDragLeave={() => setDropHint(null)}>
-              {project.tracks.audio.map((c) => {
-                const m = media.get(c.mediaId) || {};
-                const w = clipDuration(c) * pps;
-                return (
                   <div
-                    key={c.id}
-                    className={`clip audio-clip ${selectedId === c.id ? 'selected' : ''}`}
-                    style={{ left: c.start * pps, width: Math.max(4, w) }}
-                    onPointerDown={(e) => freeDown(e, 'audio', c, 'move')}
+                    key={l.clip.id}
+                    className={`clip main-clip ${selectedId === l.clip.id ? 'selected' : ''} ${dragging ? 'dragging' : ''}`}
+                    style={{ left: l.start * pps, width: Math.max(4, (l.end - l.start) * pps), zIndex: i + 1, transform: dragging ? `translateX(${reorder.dx}px)` : undefined }}
+                    onPointerDown={(e) => mainDown(e, l, i)}
+                    data-clip={l.clip.id}
                   >
-                    {m.wave && <div className="wave full" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / c.speed) * pps}px 100%`, backgroundPositionX: `${-(c.in / c.speed) * pps}px` }} />}
-                    <div className="handle l" onPointerDown={(e) => freeDown(e, 'audio', c, 'l')} />
-                    <span className="clip-label">♪ {m.name}</span>
-                    <div className="handle r" onPointerDown={(e) => freeDown(e, 'audio', c, 'r')} />
+                    <div className="strip" style={visualBg(m, l.clip)} />
+                    {m.wave && m.type === 'video' && l.clip.volume > 0 && (
+                      <div className="wave" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / l.clip.speed) * pps}px 100%`, backgroundPositionX: `${-(l.clip.in / l.clip.speed) * pps}px` }} />
+                    )}
+                    {l.transitionIn > 0 && <div className="tr-overlap" style={{ width: l.transitionIn * pps }} />}
+                    <div className="handle l" onPointerDown={(e) => trimMain(e, l, i, 'l')} />
+                    <span className="clip-label">{m.name || 'missing media'}{badges(l.clip)}</span>
+                    <span className="clip-dur">{fmtTime(l.end - l.start)}</span>
+                    {diamonds(l.clip)}
+                    <div className="handle r" onPointerDown={(e) => trimMain(e, l, i, 'r')} />
                   </div>
                 );
               })}
-              {dropMarker('audio')}
+              {layout.slice(0, -1).map((l, i) => {
+                const tr = l.clip.transition;
+                const x = (l.end - l.transitionOut / 2) * pps;
+                return (
+                  <button
+                    key={`j${l.clip.id}`}
+                    className={`junction ${tr ? 'on' : ''}`}
+                    style={{ left: x }}
+                    title={tr ? `${TRANSITIONS.find((t) => t.id === tr.type)?.name} (${l.transitionOut.toFixed(1)}s)` : 'Add a transition'}
+                    onPointerDown={(e) => { e.stopPropagation(); onTransition(i); }}
+                    data-junction={i}
+                  >⧓</button>
+                );
+              })}
+              {reorder && <div className="insert-marker" style={{ left: insertX(reorder) * pps }} />}
+              {dropHint && dropHint.track === 'main' && <div className="drop-marker" style={{ left: dropHint.x }} />}
             </div>
-
-            <div className="playhead" style={{ left: time * pps }} />
           </div>
+
+          {rowsFor('audio').map((r) => rowEl('audio', r))}
+
+          <div className="playhead" style={{ left: LABEL + time * pps }} />
         </div>
       </div>
     </section>

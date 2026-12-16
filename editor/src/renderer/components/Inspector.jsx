@@ -1,12 +1,13 @@
-import React from 'react';
-import { DEFAULT_ADJUST, FONTS, clipDuration, fmtTime } from '../lib/project.js';
+import React, { useState } from 'react';
+import { DEFAULT_ADJUST, FONTS, FILTER_PRESETS, BLEND_MODES, clipDuration, fmtTime, clipStart, freeDuration } from '../lib/project.js';
+import { transformAt, keyframeAt, ANIM_IN, ANIM_OUT, ANIM_LOOP } from '../lib/animate.js';
+import { EFFECTS, MASKS } from '../lib/catalog.js';
 
-/** Slider that records a single undo step per drag. */
-function Slider({ label, value, min, max, step = 0.01, onChange, begin, commit, format = (v) => v, reset }) {
+function Slider({ label, value, min, max, step = 0.01, onChange, begin, commit, format = (v) => v, reset, kf }) {
   return (
     <div className="field slider">
       <div className="field-head">
-        <span>{label}</span>
+        <span>{kf}{label}</span>
         <span className="val" onDoubleClick={reset} title={reset ? 'Double-click to reset' : undefined}>{format(value)}</span>
       </div>
       <input
@@ -27,17 +28,117 @@ function Section({ title, children, action }) {
   );
 }
 
+function Seg({ value, options, onChange, wide }) {
+  return (
+    <div className={`seg ${wide ? 'wide' : ''}`}>
+      {options.map(([v, l]) => <button key={String(v)} className={value === v ? 'active' : ''} onClick={() => onChange(v)}>{l}</button>)}
+    </div>
+  );
+}
+
 const pct = (v) => `${Math.round(v * 100)}%`;
 const sec = (v) => `${v.toFixed(1)}s`;
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 3];
+const VOICES = [['chipmunk', 'Chipmunk'], ['high', 'High'], ['deep', 'Deep'], ['monster', 'Monster'], ['robot', 'Robot'],
+  ['echo', 'Echo'], ['hall', 'Hall'], ['telephone', 'Telephone'], ['megaphone', 'Megaphone'], ['underwater', 'Underwater']];
 
-export default function Inspector({ project, selected, update, begin, commit }) {
+function Tabs({ tabs, tab, setTab }) {
+  return (
+    <div className="itabs">
+      {tabs.map((t) => <button key={t} className={t === tab ? 'active' : ''} onClick={() => setTab(t)}>{t}</button>)}
+    </div>
+  );
+}
+
+function TransformSection({ clip, lt, actions, isText }) {
+  const tf = transformAt(clip, lt);
+  const kf = (prop) => {
+    const list = clip.keyframes?.[prop];
+    const on = list && keyframeAt(list, lt) >= 0;
+    return (
+      <button
+        className={`kfbtn ${on ? 'on' : list?.length ? 'some' : ''}`}
+        title={on ? 'Remove keyframe here' : 'Add keyframe at the playhead'}
+        onClick={() => actions.toggleKeyframe(clip.id, prop)}
+      >◆</button>
+    );
+  };
+  const set = (k) => (v) => actions.setProps(clip.id, { [k]: v }, { live: true });
+  const sl = { begin: actions.begin, commit: actions.commit };
+  return (
+    <Section title="Transform" action={<button className="ghost small" onClick={() => actions.update((p) => {
+      const c = [...p.tracks.main, ...p.tracks.overlay, ...p.tracks.text].find((x) => x.id === clip.id);
+      c.keyframes = {};
+      c.transform = { ...c.transform, x: 0.5, y: isText ? c.transform.y : 0.5, scale: 1, rotation: 0, opacity: 1 };
+    })}>Reset</button>}>
+      <Slider kf={kf('x')} label="Position X" value={tf.x} min={-0.5} max={1.5} onChange={set('x')} format={pct} {...sl} />
+      <Slider kf={kf('y')} label="Position Y" value={tf.y} min={-0.5} max={1.5} onChange={set('y')} format={pct} {...sl} />
+      <Slider kf={kf('scale')} label="Scale" value={tf.scale} min={0.05} max={4} onChange={set('scale')} format={pct} {...sl} />
+      <Slider kf={kf('rotation')} label="Rotation" value={tf.rotation} min={-180} max={180} step={1} onChange={set('rotation')} format={(v) => `${Math.round(v)}°`} {...sl} />
+      <Slider kf={kf('opacity')} label="Opacity" value={tf.opacity} min={0} max={1} onChange={set('opacity')} format={pct} {...sl} />
+      <p className="hint small">◆ adds a keyframe at the playhead. Once a property has keyframes, changing it at another time adds a new one, and the value animates between them.</p>
+    </Section>
+  );
+}
+
+function AnimationTab({ clip, set, once, sl, isText }) {
+  const anim = clip.anim || {};
+  const pick = (slot, catalog, defDur) => (
+    <Section title={{ in: 'In', out: 'Out', loop: 'Loop' }[slot]}>
+      <select value={anim[slot]?.type || ''} onChange={(e) => once((c) => {
+        c.anim = { ...(c.anim || {}), [slot]: e.target.value ? { type: e.target.value, duration: c.anim?.[slot]?.duration || defDur } : null };
+      })}>
+        <option value="">None</option>
+        {Object.entries(catalog).filter(([k]) => isText || k !== 'typewriter').map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      {anim[slot] && (
+        <Slider label={slot === 'loop' ? 'Cycle length' : 'Duration'} value={anim[slot].duration} min={0.1} max={slot === 'loop' ? 4 : 3} step={0.05}
+          onChange={(v) => set((c) => { c.anim[slot].duration = v; })} format={sec} {...sl} />
+      )}
+    </Section>
+  );
+  return <>{pick('in', ANIM_IN, 0.5)}{pick('out', ANIM_OUT, 0.5)}{pick('loop', ANIM_LOOP, 1)}</>;
+}
+
+function EffectsTab({ clip, set, once, sl, actions }) {
+  const list = clip.effects || [];
+  return (
+    <>
+      {list.length === 0 && <p className="hint">No effects yet.</p>}
+      {list.map((fx, i) => {
+        const def = EFFECTS.find((e) => e.id === fx.type);
+        return (
+          <div className="fx-item" key={fx.id}>
+            <div className="fx-head">
+              <label><input type="checkbox" checked={fx.enabled !== false} onChange={(e) => once((c) => { c.effects[i].enabled = e.target.checked; })} /> {def?.icon} {def?.name || fx.type}</label>
+              <span>
+                <button className="ghost small" disabled={i === 0} onClick={() => once((c) => { [c.effects[i - 1], c.effects[i]] = [c.effects[i], c.effects[i - 1]]; })}>↑</button>
+                <button className="ghost small" onClick={() => once((c) => { c.effects.splice(i, 1); })}>✕</button>
+              </span>
+            </div>
+            <Slider label="Intensity" value={fx.amount ?? 0.6} min={0} max={1} onChange={(v) => set((c) => { c.effects[i].amount = v; })} format={pct} {...sl} />
+            <Slider label="Speed" value={fx.speed ?? 1} min={0.1} max={4} step={0.05} onChange={(v) => set((c) => { c.effects[i].speed = v; })} format={(v) => `${v.toFixed(2)}x`} {...sl} />
+          </div>
+        );
+      })}
+      <button className="ghost wide" onClick={() => actions.setLeftTab('Effects')}>＋ Add effects</button>
+    </>
+  );
+}
+
+export default function Inspector({ project, selected, time, actions }) {
+  const [tabs, setTabs] = useState({});
+  const [voice, setVoice] = useState('chipmunk');
+  const [stab, setStab] = useState(0.5);
+  const [bgModel, setBgModel] = useState('Xenova/modnet');
+  const kind = selected ? (selected.track === 'text' ? 'text' : selected.track === 'audio' ? 'audio' : 'visual') : null;
+
   if (!selected) {
     return (
       <aside className="panel right">
         <div className="panel-title">Properties</div>
         <div className="panel-body">
-          <p className="hint">Select a clip on the timeline to edit it.</p>
+          <p className="hint">Select a clip on the timeline or in the preview to edit it.</p>
           <div className="shortcuts">
             <h4>Shortcuts</h4>
             <dl>
@@ -56,148 +157,272 @@ export default function Inspector({ project, selected, update, begin, commit }) 
   }
 
   const { track, clip } = selected;
-  // Live edit of the selected clip; begin/commit wrap it into one undo step.
-  const set = (fn) => update((p) => {
-    const c = p.tracks[track].find((x) => x.id === clip.id);
-    if (c) fn(c);
-  }, { live: true });
-  const once = (fn) => update((p) => {
-    const c = p.tracks[track].find((x) => x.id === clip.id);
-    if (c) fn(c);
-  });
+  const { update, begin, commit } = actions;
+  const set = (fn) => update((p) => { const c = p.tracks[track].find((x) => x.id === clip.id); if (c) fn(c); }, { live: true });
+  const once = (fn) => update((p) => { const c = p.tracks[track].find((x) => x.id === clip.id); if (c) fn(c); });
   const sl = { begin, commit };
   const media = project.media.find((m) => m.id === clip.mediaId);
+  const lt = Math.max(0, Math.min(freeDuration(track, clip), time - clipStart(project, clip.id)));
+  const tabList = { visual: ['Video', 'Animation', 'Effects', 'Adjust', 'Mask', 'Cutout', 'Tools'], text: ['Text', 'Position', 'Animation', 'Effects'], audio: ['Audio', 'Tools'] }[kind];
+  const tab = tabList.includes(tabs[kind]) ? tabs[kind] : tabList[0];
+  const setTab = (t) => setTabs({ ...tabs, [kind]: t });
 
-  if (track === 'text') {
+  // ------------------------------------------------------------------ text
+  if (kind === 'text') {
     const st = clip.style;
     const setStyle = (k) => (v) => set((c) => { c.style[k] = v; });
     return (
       <aside className="panel right">
-        <div className="panel-title">Text</div>
+        <div className="panel-title">{clip.kind === 'sticker' ? 'Sticker' : clip.kind === 'caption' ? 'Caption' : 'Text'}</div>
+        <Tabs tabs={tabList} tab={tab} setTab={setTab} />
         <div className="panel-body">
-          <Section title="Content">
-            <textarea
-              value={clip.text} rows={3}
-              onFocus={begin} onBlur={commit}
-              onChange={(e) => set((c) => { c.text = e.target.value; })}
-            />
-          </Section>
-          <Section title="Style">
-            <div className="field">
-              <span>Font</span>
-              <select value={st.fontFamily} onChange={(e) => once((c) => { c.style.fontFamily = e.target.value; })}>
-                {FONTS.map((f) => <option key={f} value={f} style={{ fontFamily: f }}>{f.split(',')[0]}</option>)}
-              </select>
-            </div>
-            <Slider label="Size" value={st.fontSize} min={16} max={300} step={1} onChange={setStyle('fontSize')} {...sl} />
-            <div className="row">
-              <div className="field"><span>Weight</span>
-                <select value={st.fontWeight} onChange={(e) => once((c) => { c.style.fontWeight = Number(e.target.value); })}>
-                  <option value={400}>Regular</option><option value={600}>Semibold</option><option value={800}>Bold</option>
-                </select>
-              </div>
-              <div className="field"><span>Align</span>
-                <div className="seg">
-                  {['left', 'center', 'right'].map((a) => (
-                    <button key={a} className={st.align === a ? 'active' : ''} onClick={() => once((c) => { c.style.align = a; })}>
-                      {a === 'left' ? '⇤' : a === 'center' ? '≡' : '⇥'}
-                    </button>
-                  ))}
+          {tab === 'Text' && (
+            <>
+              <Section title="Content">
+                <textarea value={clip.text} rows={3} onFocus={begin} onBlur={commit} onChange={(e) => set((c) => { c.text = e.target.value; })} />
+              </Section>
+              <Section title="Style">
+                <div className="field"><span>Font</span>
+                  <select value={st.fontFamily} onChange={(e) => once((c) => { c.style.fontFamily = e.target.value; })}>
+                    {FONTS.map((f) => <option key={f} value={f} style={{ fontFamily: f }}>{f.split(',')[0]}</option>)}
+                  </select>
                 </div>
-              </div>
-            </div>
-            <div className="row colors">
-              <label className="color"><span>Fill</span>
-                <input type="color" value={st.color} onChange={(e) => once((c) => { c.style.color = e.target.value; })} />
-              </label>
-              <label className="color"><span>Outline</span>
-                <input type="color" value={st.stroke || '#000000'} onChange={(e) => once((c) => { c.style.stroke = e.target.value; if (!c.style.strokeWidth) c.style.strokeWidth = 4; })} />
-              </label>
-              <label className="color"><span>Box</span>
-                <input type="color" value={toHex(st.background) || '#000000'} onChange={(e) => once((c) => { c.style.background = e.target.value; })} />
-              </label>
-              <label className="color"><span>Glow</span>
-                <input type="color" value={st.shadow || '#22d3ee'} onChange={(e) => once((c) => { c.style.shadow = e.target.value; })} />
-              </label>
-            </div>
-            <Slider label="Outline width" value={st.strokeWidth} min={0} max={20} step={1} onChange={setStyle('strokeWidth')} {...sl} />
-            <div className="row toggles">
-              <button className="ghost small" disabled={!st.background} onClick={() => once((c) => { c.style.background = ''; })}>No box</button>
-              <button className="ghost small" disabled={!st.shadow} onClick={() => once((c) => { c.style.shadow = ''; })}>No glow</button>
-            </div>
-          </Section>
-          <Section title="Position" action={<button className="ghost small" onClick={() => once((c) => { c.style.x = 0.5; c.style.y = 0.5; })}>Center</button>}>
-            <Slider label="Horizontal" value={st.x} min={0} max={1} onChange={setStyle('x')} format={pct} {...sl} />
-            <Slider label="Vertical" value={st.y} min={0} max={1} onChange={setStyle('y')} format={pct} {...sl} />
-            <p className="hint small">Tip: drag the text directly in the preview.</p>
-          </Section>
-          <Section title="Timing">
-            <Slider label="Duration" value={clip.duration} min={0.2} max={30} step={0.1} onChange={(v) => set((c) => { c.duration = v; })} format={sec} {...sl} />
-            <Slider label="Fade in" value={clip.fadeIn} min={0} max={2} step={0.05} onChange={(v) => set((c) => { c.fadeIn = v; })} format={sec} {...sl} />
-            <Slider label="Fade out" value={clip.fadeOut} min={0} max={2} step={0.05} onChange={(v) => set((c) => { c.fadeOut = v; })} format={sec} {...sl} />
-          </Section>
+                <Slider label="Size" value={st.fontSize} min={16} max={400} step={1} onChange={setStyle('fontSize')} {...sl} />
+                <div className="row">
+                  <div className="field"><span>Weight</span>
+                    <select value={st.fontWeight} onChange={(e) => once((c) => { c.style.fontWeight = Number(e.target.value); })}>
+                      <option value={400}>Regular</option><option value={600}>Semibold</option><option value={800}>Bold</option>
+                    </select>
+                  </div>
+                  <div className="field"><span>Align</span>
+                    <Seg value={st.align} options={[['left', '⇤'], ['center', '≡'], ['right', '⇥']]} onChange={(a) => once((c) => { c.style.align = a; })} />
+                  </div>
+                </div>
+                <div className="row">
+                  <label className="check"><input type="checkbox" checked={!!st.italic} onChange={(e) => once((c) => { c.style.italic = e.target.checked; })} /> Italic</label>
+                </div>
+                <Slider label="Letter spacing" value={st.letterSpacing || 0} min={-10} max={40} step={1} onChange={setStyle('letterSpacing')} {...sl} />
+                <div className="row colors">
+                  <label className="color"><span>Fill</span><input type="color" value={st.color} onChange={(e) => once((c) => { c.style.color = e.target.value; })} /></label>
+                  <label className="color"><span>Outline</span><input type="color" value={st.stroke || '#000000'} onChange={(e) => once((c) => { c.style.stroke = e.target.value; if (!c.style.strokeWidth) c.style.strokeWidth = 4; })} /></label>
+                  <label className="color"><span>Box</span><input type="color" value={/^#[0-9a-f]{6}$/i.test(st.background) ? st.background : '#000000'} onChange={(e) => once((c) => { c.style.background = e.target.value; })} /></label>
+                  <label className="color"><span>Glow</span><input type="color" value={st.shadow || '#22d3ee'} onChange={(e) => once((c) => { c.style.shadow = e.target.value; })} /></label>
+                </div>
+                <Slider label="Outline width" value={st.strokeWidth} min={0} max={20} step={1} onChange={setStyle('strokeWidth')} {...sl} />
+                <div className="row toggles">
+                  <button className="ghost small" disabled={!st.background} onClick={() => once((c) => { c.style.background = ''; })}>No box</button>
+                  <button className="ghost small" disabled={!st.shadow} onClick={() => once((c) => { c.style.shadow = ''; })}>No glow</button>
+                  <button className="ghost small" disabled={!st.strokeWidth} onClick={() => once((c) => { c.style.strokeWidth = 0; })}>No outline</button>
+                </div>
+              </Section>
+              <Section title="Timing">
+                <Slider label="Duration" value={clip.duration} min={0.2} max={60} step={0.1} onChange={(v) => set((c) => { c.duration = v; })} format={sec} {...sl} />
+              </Section>
+            </>
+          )}
+          {tab === 'Position' && (
+            <>
+              <TransformSection clip={clip} lt={lt} actions={actions} isText />
+              <Section title="Blend">
+                <select value={clip.blend || 'normal'} onChange={(e) => once((c) => { c.blend = e.target.value; })}>
+                  {BLEND_MODES.map((b) => <option key={b} value={b}>{b}</option>)}
+                </select>
+              </Section>
+            </>
+          )}
+          {tab === 'Animation' && <AnimationTab clip={clip} set={set} once={once} sl={sl} isText />}
+          {tab === 'Effects' && <EffectsTab clip={clip} set={set} once={once} sl={sl} actions={actions} />}
         </div>
       </aside>
     );
   }
 
+  // ------------------------------------------------------------------ audio
+  const toolsAudio = (
+    <>
+      <Section title="Clean up">
+        <button className="ghost wide" onClick={() => actions.runTool('denoise')}>🎧 Reduce noise</button>
+      </Section>
+      <Section title="Voice changer">
+        <div className="row">
+          <select value={voice} onChange={(e) => setVoice(e.target.value)}>{VOICES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          <button className="ghost" onClick={() => actions.runTool(`voice:${voice}`)}>Apply</button>
+        </div>
+      </Section>
+      <Section title="Other">
+        <button className="ghost wide" onClick={() => actions.runTool('reverse')}>⏪ Reverse</button>
+        {(clip.ops?.length > 0 || media?.derivedFrom) && <button className="ghost wide" onClick={actions.restoreOriginal}>↺ Restore original</button>}
+      </Section>
+    </>
+  );
+
+  if (kind === 'audio') {
+    const dur = clipDuration(clip);
+    return (
+      <aside className="panel right">
+        <div className="panel-title">Audio</div>
+        <Tabs tabs={tabList} tab={tab} setTab={setTab} />
+        <div className="panel-body">
+          <div className="clip-info"><strong title={media?.path}>{media?.name}</strong><span className="dim">{fmtTime(dur)} on timeline</span></div>
+          {tab === 'Audio' && (
+            <>
+              <Section title="Volume"><Slider label="Volume" value={clip.volume} min={0} max={2} onChange={(v) => set((c) => { c.volume = v; })} format={pct} {...sl} /></Section>
+              <Section title="Speed">
+                <Seg wide value={clip.speed} options={SPEEDS.map((s) => [s, `${s}x`])} onChange={(s) => once((c) => { c.speed = s; })} />
+              </Section>
+              <Section title="Fades">
+                <Slider label="Fade in" value={clip.fadeIn} min={0} max={Math.min(10, dur / 2)} step={0.05} onChange={(v) => set((c) => { c.fadeIn = v; })} format={sec} {...sl} />
+                <Slider label="Fade out" value={clip.fadeOut} min={0} max={Math.min(10, dur / 2)} step={0.05} onChange={(v) => set((c) => { c.fadeOut = v; })} format={sec} {...sl} />
+              </Section>
+            </>
+          )}
+          {tab === 'Tools' && toolsAudio}
+        </div>
+      </aside>
+    );
+  }
+
+  // ------------------------------------------------------------------ video / photo
   const dur = clipDuration(clip);
   const isImage = media?.type === 'image';
   const adj = { ...DEFAULT_ADJUST, ...(clip.adjust || {}) };
   const setAdj = (k) => (v) => set((c) => { c.adjust = { ...DEFAULT_ADJUST, ...c.adjust, [k]: v }; c.filter = 'Custom'; });
+  const mask = clip.mask;
+  const setMask = (k) => (v) => set((c) => { c.mask = { ...c.mask, [k]: v }; });
+  const ch = clip.chroma;
+  const setCh = (k) => (v) => set((c) => { c.chroma = { ...c.chroma, [k]: v }; });
 
   return (
     <aside className="panel right">
-      <div className="panel-title">{track === 'audio' ? 'Audio' : isImage ? 'Photo' : 'Video'}</div>
+      <div className="panel-title">{track === 'overlay' ? 'Overlay' : isImage ? 'Photo' : 'Video'}</div>
+      <Tabs tabs={tabList} tab={tab} setTab={setTab} />
       <div className="panel-body">
         <div className="clip-info">
           <strong title={media?.path}>{media?.name || 'Missing media'}</strong>
           <span className="dim">{fmtTime(dur)} on timeline{media && !isImage ? ` · source ${fmtTime(media.duration)}` : ''}</span>
         </div>
 
-        {isImage ? (
-          <Section title="Duration">
-            <Slider label="Show for" value={clip.out - clip.in} min={0.5} max={30} step={0.1} onChange={(v) => set((c) => { c.in = 0; c.out = v; })} format={sec} {...sl} />
-          </Section>
-        ) : (
-          <Section title="Speed">
-            <div className="seg wide">
-              {SPEEDS.map((s) => (
-                <button key={s} className={clip.speed === s ? 'active' : ''} onClick={() => once((c) => { c.speed = s; })}>{s}x</button>
-              ))}
+        {tab === 'Video' && (
+          <>
+            <TransformSection clip={clip} lt={lt} actions={actions} />
+            <Section title="Frame">
+              <div className="field"><span>Fit</span>
+                <Seg value={clip.fit || 'contain'} options={[['contain', 'Fit'], ['cover', 'Fill']]} onChange={(v) => once((c) => { c.fit = v; })} />
+              </div>
+              {track === 'overlay' && (
+                <div className="field"><span>Blend</span>
+                  <select value={clip.blend || 'normal'} onChange={(e) => once((c) => { c.blend = e.target.value; })}>
+                    {BLEND_MODES.map((b) => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                </div>
+              )}
+            </Section>
+            {isImage ? (
+              <Section title="Duration">
+                <Slider label="Show for" value={clip.out - clip.in} min={0.5} max={60} step={0.1} onChange={(v) => set((c) => { c.in = 0; c.out = v; })} format={sec} {...sl} />
+              </Section>
+            ) : (
+              <Section title="Speed">
+                <Seg wide value={clip.speed} options={SPEEDS.map((s) => [s, `${s}x`])} onChange={(s) => once((c) => { c.speed = s; })} />
+                <Slider label="Custom" value={clip.speed} min={0.1} max={8} step={0.05} onChange={(v) => set((c) => { c.speed = v; })} format={(v) => `${v.toFixed(2)}x`} {...sl} />
+              </Section>
+            )}
+            {media?.hasAudio && (
+              <Section title="Audio" action={<button className="ghost small" onClick={() => once((c) => { c.volume = c.volume > 0 ? 0 : 1; })}>{clip.volume > 0 ? 'Mute' : 'Unmute'}</button>}>
+                <Slider label="Volume" value={clip.volume} min={0} max={2} onChange={(v) => set((c) => { c.volume = v; })} format={pct} {...sl} />
+              </Section>
+            )}
+            <Section title="Fades">
+              <Slider label="Fade in" value={clip.fadeIn} min={0} max={Math.min(5, dur / 2)} step={0.05} onChange={(v) => set((c) => { c.fadeIn = v; })} format={sec} {...sl} />
+              <Slider label="Fade out" value={clip.fadeOut} min={0} max={Math.min(5, dur / 2)} step={0.05} onChange={(v) => set((c) => { c.fadeOut = v; })} format={sec} {...sl} />
+            </Section>
+          </>
+        )}
+
+        {tab === 'Animation' && <AnimationTab clip={clip} set={set} once={once} sl={sl} />}
+        {tab === 'Effects' && <EffectsTab clip={clip} set={set} once={once} sl={sl} actions={actions} />}
+
+        {tab === 'Adjust' && (
+          <>
+            <Section title="Filter">
+              <select value={FILTER_PRESETS[clip.filter] ? clip.filter : ''} onChange={(e) => actions.applyFilter(e.target.value)}>
+                <option value="" disabled>Custom</option>
+                {Object.keys(FILTER_PRESETS).map((f) => <option key={f} value={f}>{f}</option>)}
+              </select>
+            </Section>
+            <Section title="Adjust" action={<button className="ghost small" onClick={() => once((c) => { c.adjust = { ...DEFAULT_ADJUST }; c.filter = 'None'; })}>Reset</button>}>
+              <Slider label="Brightness" value={adj.brightness} min={-1} max={1} onChange={setAdj('brightness')} format={(v) => (v * 100).toFixed(0)} {...sl} />
+              <Slider label="Contrast" value={adj.contrast} min={0} max={2} onChange={setAdj('contrast')} format={pct} {...sl} />
+              <Slider label="Saturation" value={adj.saturation} min={0} max={3} onChange={setAdj('saturation')} format={pct} {...sl} />
+              <Slider label="Temperature" value={adj.temperature} min={-1} max={1} onChange={setAdj('temperature')} format={(v) => (v * 100).toFixed(0)} {...sl} />
+              <Slider label="Tint" value={adj.tint} min={-1} max={1} onChange={setAdj('tint')} format={(v) => (v * 100).toFixed(0)} {...sl} />
+              <Slider label="Hue" value={adj.hue} min={-180} max={180} step={1} onChange={setAdj('hue')} format={(v) => `${v}°`} {...sl} />
+              <Slider label="Highlights" value={adj.highlights} min={-1} max={1} onChange={setAdj('highlights')} format={(v) => (v * 100).toFixed(0)} {...sl} />
+              <Slider label="Shadows" value={adj.shadows} min={-1} max={1} onChange={setAdj('shadows')} format={(v) => (v * 100).toFixed(0)} {...sl} />
+              <Slider label="Sharpen" value={adj.sharpen} min={0} max={2} onChange={setAdj('sharpen')} format={pct} {...sl} />
+              <Slider label="Blur" value={adj.blur} min={0} max={10} step={0.1} onChange={setAdj('blur')} format={(v) => v.toFixed(1)} {...sl} />
+              <Slider label="Vignette" value={adj.vignette} min={0} max={1} onChange={setAdj('vignette')} format={pct} {...sl} />
+            </Section>
+          </>
+        )}
+
+        {tab === 'Mask' && (
+          <Section title="Shape">
+            <div className="mask-grid">
+              {MASKS.map((m) => <button key={m} className={mask.type === m ? 'active' : ''} onClick={() => once((c) => { c.mask = { ...c.mask, type: m }; })}>{m}</button>)}
             </div>
-            <Slider label="Custom" value={clip.speed} min={0.1} max={8} step={0.05} onChange={(v) => set((c) => { c.speed = v; })} format={(v) => `${v.toFixed(2)}x`} {...sl} />
+            {mask.type !== 'none' && (
+              <>
+                <Slider label="Center X" value={mask.x} min={0} max={1} onChange={setMask('x')} format={pct} {...sl} />
+                <Slider label="Center Y" value={mask.y} min={0} max={1} onChange={setMask('y')} format={pct} {...sl} />
+                {mask.type !== 'linear' && <Slider label="Width" value={mask.w} min={0.02} max={2} onChange={setMask('w')} format={pct} {...sl} />}
+                {mask.type !== 'linear' && <Slider label="Height" value={mask.h} min={0.02} max={2} onChange={setMask('h')} format={pct} {...sl} />}
+                <Slider label="Rotation" value={mask.rotation} min={-180} max={180} step={1} onChange={setMask('rotation')} format={(v) => `${v}°`} {...sl} />
+                <Slider label="Feather" value={mask.feather} min={0.001} max={0.6} onChange={setMask('feather')} format={pct} {...sl} />
+                <label className="check"><input type="checkbox" checked={mask.invert} onChange={(e) => once((c) => { c.mask = { ...c.mask, invert: e.target.checked }; })} /> Invert</label>
+              </>
+            )}
           </Section>
         )}
 
-        {(track === 'audio' || media?.hasAudio) && (
-          <Section title="Audio" action={track === 'main' && (
-            <button className="ghost small" onClick={() => once((c) => { c.volume = c.volume > 0 ? 0 : 1; })}>{clip.volume > 0 ? 'Mute' : 'Unmute'}</button>
-          )}>
-            <Slider label="Volume" value={clip.volume} min={0} max={2} onChange={(v) => set((c) => { c.volume = v; })} format={pct} {...sl} />
-          </Section>
+        {tab === 'Cutout' && (
+          <>
+            <Section title="Remove background (AI)">
+              <p className="hint small">Finds the subject in every frame and cuts it out, on your computer. The first run downloads the model once.</p>
+              <select value={bgModel} onChange={(e) => setBgModel(e.target.value)}>
+                <option value="Xenova/modnet">People (fast)</option>
+                <option value="briaai/RMBG-1.4">Any subject (more accurate)</option>
+              </select>
+              <button className="ghost wide" onClick={() => actions.runTool('removeBg', { model: bgModel })}>✂ Remove background</button>
+              {clip.matteMediaId && <button className="ghost wide" onClick={() => once((c) => { c.matteMediaId = null; })}>Undo cutout</button>}
+            </Section>
+            <Section title="Chroma key (green screen)" action={<label className="check"><input type="checkbox" checked={ch.enabled} onChange={(e) => once((c) => { c.chroma = { ...c.chroma, enabled: e.target.checked }; })} /> On</label>}>
+              <div className="row colors"><label className="color"><span>Key colour</span><input type="color" value={ch.color} onChange={(e) => once((c) => { c.chroma = { ...c.chroma, color: e.target.value, enabled: true }; })} /></label></div>
+              <Slider label="Strength" value={ch.similarity} min={0} max={1} onChange={setCh('similarity')} format={pct} {...sl} />
+              <Slider label="Edge softness" value={ch.smoothness} min={0.001} max={0.5} onChange={setCh('smoothness')} format={pct} {...sl} />
+              <Slider label="Spill removal" value={ch.spill} min={0} max={1} onChange={setCh('spill')} format={pct} {...sl} />
+            </Section>
+          </>
         )}
 
-        <Section title="Fades">
-          <Slider label="Fade in" value={clip.fadeIn} min={0} max={Math.min(5, dur / 2)} step={0.05} onChange={(v) => set((c) => { c.fadeIn = v; })} format={sec} {...sl} />
-          <Slider label="Fade out" value={clip.fadeOut} min={0} max={Math.min(5, dur / 2)} step={0.05} onChange={(v) => set((c) => { c.fadeOut = v; })} format={sec} {...sl} />
-        </Section>
-
-        {track === 'main' && (
-          <Section title="Adjust" action={<button className="ghost small" onClick={() => once((c) => { c.adjust = { ...DEFAULT_ADJUST }; c.filter = 'None'; })}>Reset</button>}>
-            <Slider label="Brightness" value={adj.brightness} min={-1} max={1} onChange={setAdj('brightness')} format={(v) => (v * 100).toFixed(0)} {...sl} />
-            <Slider label="Contrast" value={adj.contrast} min={0} max={2} onChange={setAdj('contrast')} format={pct} {...sl} />
-            <Slider label="Saturation" value={adj.saturation} min={0} max={3} onChange={setAdj('saturation')} format={pct} {...sl} />
-            <Slider label="Hue" value={adj.hue} min={-180} max={180} step={1} onChange={setAdj('hue')} format={(v) => `${v}°`} {...sl} />
-            <Slider label="Blur" value={adj.blur} min={0} max={10} step={0.1} onChange={setAdj('blur')} format={(v) => v.toFixed(1)} {...sl} />
-            <Slider label="Vignette" value={adj.vignette} min={0} max={1} onChange={setAdj('vignette')} format={pct} {...sl} />
-          </Section>
+        {tab === 'Tools' && (
+          <>
+            <Section title="Edit">
+              <button className="ghost wide" onClick={() => actions.runTool('freeze')} disabled={isImage}>❄ Freeze frame at playhead</button>
+              <button className="ghost wide" onClick={() => actions.runTool('reverse')} disabled={isImage}>⏪ Reverse</button>
+              <button className="ghost wide" onClick={() => actions.runTool('extractAudio')} disabled={!media?.hasAudio}>🎵 Extract audio</button>
+            </Section>
+            {!isImage && (
+              <Section title="Stabilize">
+                <Slider label="Strength" value={stab} min={0} max={1} onChange={setStab} format={pct} />
+                <button className="ghost wide" onClick={() => actions.runTool('stabilize', { strength: stab })}>🎯 Stabilize</button>
+              </Section>
+            )}
+            {media?.hasAudio && toolsAudio}
+            {(clip.ops?.length > 0 || clip.matteMediaId) && !media?.hasAudio && <button className="ghost wide" onClick={actions.restoreOriginal}>↺ Restore original</button>}
+          </>
         )}
       </div>
     </aside>
   );
-}
-
-function toHex(c) {
-  return /^#[0-9a-f]{6}$/i.test(c || '') ? c : '';
 }

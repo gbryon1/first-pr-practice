@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useProject } from './lib/useProject.js';
 import {
-  newProject, makeMainClip, makeAudioClip, makeTextClip, splitAt, removeClip, findClip,
-  layoutMain, timelineEnd, mainDuration, uid, ASPECTS,
+  newProject, migrate, makeMainClip, makeOverlayClip, makeAudioClip, makeTextClip, makeSticker, splitAt, removeClip,
+  findClip, layoutMain, timelineEnd, mainDuration, uid, ASPECTS, ANIMATABLE, clipStart, freeDuration, rowCount,
+  maxTransition, DEFAULT_ADJUST, FILTER_PRESETS, fmtTime,
 } from './lib/project.js';
+import { setKeyframe, removeKeyframe, keyframeAt, transformAt } from './lib/animate.js';
+import { slimProject, exportProject } from './lib/exporter.js';
 import TopBar from './components/TopBar.jsx';
 import LeftPanel from './components/LeftPanel.jsx';
 import Preview from './components/Preview.jsx';
@@ -16,7 +19,7 @@ const AUTOSAVE_KEY = 'clipforge:autosave';
 function loadAutosave() {
   try {
     const p = JSON.parse(localStorage.getItem(AUTOSAVE_KEY));
-    if (p && p.version === 1 && p.tracks) return p;
+    if (p && p.tracks) return migrate(p);
   } catch { /* ignore */ }
   return newProject('16:9');
 }
@@ -26,33 +29,49 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [zoom, setZoom] = useState(60); // pixels per second
+  const [zoom, setZoom] = useState(60);
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [leftTab, setLeftTab] = useState('Media');
+  const [task, setTask] = useState(null); // { id, label, progress }
+  const timeRef = useRef(0);
+  timeRef.current = time;
+  const projectRef = useRef(project);
+  projectRef.current = project;
 
   const total = useMemo(() => mainDuration(project), [project]);
   const end = useMemo(() => timelineEnd(project), [project]);
 
-  // Autosave (debounced). Falls back to a copy without thumbnails if storage is full.
   useEffect(() => {
     const h = setTimeout(() => {
       try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(project)); } catch {
-        try {
-          const slim = { ...project, media: project.media.map(({ thumb, strip, wave, ...m }) => m) };
-          localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(slim));
-        } catch { /* give up silently */ }
+        try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(slimProject(project))); } catch { /* full */ }
       }
     }, 600);
     return () => clearTimeout(h);
   }, [project]);
 
+  useEffect(() => window.api.onTaskProgress((p) => {
+    setTask((t) => (t && t.id === p.taskId ? { ...t, progress: p.progress ?? t.progress, stage: p.stage || t.stage } : t));
+  }), []);
+
   const notify = useCallback((msg) => {
     setToast(msg);
-    setTimeout(() => setToast((t) => (t === msg ? null : t)), 3500);
+    setTimeout(() => setToast((t) => (t === msg ? null : t)), 4000);
   }, []);
 
-  // ---- media ----------------------------------------------------------------
+  /** Runs a long job with a progress bar. */
+  const withTask = useCallback(async (label, fn) => {
+    const id = uid('task');
+    setTask({ id, label, progress: 0 });
+    try { return await fn(id); } catch (e) {
+      notify(`${label} failed: ${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 300)}`);
+      return null;
+    } finally { setTask(null); }
+  }, [notify]);
+
+  // ---------------------------------------------------------------- media
   const addMediaResults = useCallback((results, autoPlace = false) => {
     const ok = results.filter((r) => !r.error);
     results.filter((r) => r.error).forEach((r) => notify(`Couldn't import ${r.name}: ${r.error.split('\n')[0]}`));
@@ -62,7 +81,7 @@ export default function App() {
       p.media.push(...items);
       if (autoPlace) {
         for (const m of items) {
-          if (m.type === 'audio') p.tracks.audio.push(makeAudioClip(m, 0));
+          if (m.type === 'audio') p.tracks.audio.push(makeAudioClip(m, 0, p));
           else p.tracks.main.push(makeMainClip(m));
         }
       }
@@ -72,49 +91,62 @@ export default function App() {
 
   const importMedia = useCallback(async () => {
     setBusy(true);
-    try { addMediaResults(await window.api.importMedia(), project.tracks.main.length === 0); } finally { setBusy(false); }
-  }, [addMediaResults, project.tracks.main.length]);
+    try { addMediaResults(await window.api.importMedia(), projectRef.current.tracks.main.length === 0); } finally { setBusy(false); }
+  }, [addMediaResults]);
 
   const importFiles = useCallback(async (fileList) => {
     const paths = [...fileList].map((f) => window.api.pathForFile(f)).filter(Boolean);
     if (!paths.length) return;
     setBusy(true);
-    try { addMediaResults(await window.api.importPaths(paths), project.tracks.main.length === 0); } finally { setBusy(false); }
-  }, [addMediaResults, project.tracks.main.length]);
+    try { addMediaResults(await window.api.importPaths(paths), projectRef.current.tracks.main.length === 0); } finally { setBusy(false); }
+  }, [addMediaResults]);
 
   const addToTimeline = useCallback((media, opts = {}) => {
     let id;
     update((p) => {
       if (media.type === 'audio' || opts.track === 'audio') {
-        const c = makeAudioClip(media, opts.start ?? time);
+        const c = makeAudioClip(media, opts.start ?? timeRef.current, p);
+        if (opts.row !== undefined) c.row = opts.row;
         p.tracks.audio.push(c);
+        id = c.id;
+      } else if (opts.track === 'overlay') {
+        const c = makeOverlayClip(media, opts.start ?? timeRef.current, p);
+        if (opts.row !== undefined) c.row = opts.row;
+        p.tracks.overlay.push(c);
         id = c.id;
       } else {
         const c = makeMainClip(media);
-        const at = opts.index ?? p.tracks.main.length;
-        p.tracks.main.splice(at, 0, c);
+        p.tracks.main.splice(opts.index ?? p.tracks.main.length, 0, c);
         id = c.id;
       }
     });
     setSelectedId(id);
-  }, [update, time]);
+  }, [update]);
 
   const addText = useCallback((preset) => {
-    const c = makeTextClip(time, preset);
+    const p0 = projectRef.current;
+    const c = makeTextClip(timeRef.current, preset, p0);
     update((p) => { p.tracks.text.push(c); });
     setSelectedId(c.id);
-  }, [update, time]);
+  }, [update]);
 
-  // ---- editing --------------------------------------------------------------
+  const addSticker = useCallback((emoji) => {
+    const c = makeSticker(emoji, timeRef.current, projectRef.current);
+    update((p) => { p.tracks.text.push(c); });
+    setSelectedId(c.id);
+  }, [update]);
+
+  // ---------------------------------------------------------------- editing
   const split = useCallback(() => {
-    let target = selectedId;
-    if (!target || !findClip(project, target)) {
-      const hit = layoutMain(project).find((l) => time > l.start && time < l.end);
+    const p0 = projectRef.current;
+    const t = timeRef.current;
+    let target = selectedId && findClip(p0, selectedId) ? selectedId : null;
+    if (!target) {
+      const hit = layoutMain(p0).find((l) => t > l.start && t < l.end);
       target = hit && hit.clip.id;
     }
-    if (!target) return;
-    update((p) => { splitAt(p, target, time); });
-  }, [selectedId, project, time, update]);
+    if (target) update((p) => { splitAt(p, target, t); });
+  }, [selectedId, update]);
 
   const del = useCallback(() => {
     if (!selectedId) return;
@@ -123,40 +155,230 @@ export default function App() {
   }, [selectedId, update]);
 
   const duplicate = useCallback(() => {
-    const f = selectedId && findClip(project, selectedId);
+    const f = selectedId && findClip(projectRef.current, selectedId);
     if (!f) return;
     const copy = { ...structuredClone(f.clip), id: uid(f.track) };
-    if (f.track === 'text') copy.start = f.clip.start + f.clip.duration;
-    if (f.track === 'audio') copy.start = f.clip.start + (f.clip.out - f.clip.in) / f.clip.speed;
-    update((p) => { p.tracks[f.track].splice(f.index + 1, 0, copy); });
+    update((p) => {
+      if (f.track !== 'main') {
+        copy.start = f.clip.start + freeDuration(f.track, f.clip);
+        copy.row = f.clip.row;
+        const clash = p.tracks[f.track].some((c) => c.row === copy.row && copy.start < c.start + freeDuration(f.track, c) && c.start < copy.start + freeDuration(f.track, copy));
+        if (clash) copy.row = rowCount(p.tracks[f.track]);
+      }
+      p.tracks[f.track].splice(f.index + 1, 0, copy);
+    });
     setSelectedId(copy.id);
-  }, [selectedId, project, update]);
+  }, [selectedId, update]);
 
-  const setAspect = useCallback((aspect) => update((p) => {
-    p.settings = { ...p.settings, ...ASPECTS[aspect], aspect };
-    delete p.settings.label;
+  /** Sets transform props, writing keyframes when the property is already animated. */
+  const setProps = useCallback((id, props, opts) => update((p) => {
+    const f = findClip(p, id);
+    if (!f) return;
+    const dur = freeDuration(f.track, f.clip);
+    const lt = Math.max(0, Math.min(dur, timeRef.current - clipStart(p, id)));
+    for (const [k, v] of Object.entries(props)) {
+      if (ANIMATABLE.includes(k) && f.clip.keyframes?.[k]?.length) setKeyframe(f.clip, k, lt, v);
+      else f.clip.transform = { ...f.clip.transform, [k]: v };
+    }
+  }, opts), [update]);
+
+  const toggleKeyframe = useCallback((id, prop) => update((p) => {
+    const f = findClip(p, id);
+    if (!f) return;
+    const dur = freeDuration(f.track, f.clip);
+    const lt = Math.max(0, Math.min(dur, timeRef.current - clipStart(p, id)));
+    const list = f.clip.keyframes?.[prop];
+    if (list && keyframeAt(list, lt) >= 0) removeKeyframe(f.clip, prop, lt);
+    else setKeyframe(f.clip, prop, lt, transformAt(f.clip, lt)[prop]);
   }), [update]);
 
-  // ---- files ----------------------------------------------------------------
-  const save = useCallback(async (saveAs) => {
-    const file = await window.api.saveProject(project, saveAs);
-    if (file) {
-      update((p) => { p.filePath = file; }, { live: true });
-      notify(`Saved to ${file}`);
+  const setTransition = useCallback((index, type, duration) => update((p) => {
+    const c = p.tracks.main[index];
+    if (!c || index >= p.tracks.main.length - 1) return;
+    if (!type) { c.transition = null; return; }
+    const max = maxTransition(p.tracks.main, index);
+    c.transition = { type, duration: Math.max(0.1, Math.min(duration ?? c.transition?.duration ?? 0.8, max || 0.1)) };
+  }), [update]);
+
+  const transitionAll = useCallback((type, duration) => update((p) => {
+    p.tracks.main.forEach((c, i) => {
+      if (i < p.tracks.main.length - 1) c.transition = type ? { type, duration: Math.min(duration, Math.max(0.1, maxTransition(p.tracks.main, i))) } : null;
+    });
+  }), [update]);
+
+  /** The visual clip effects/filters apply to: the selection, else the main clip under the playhead. */
+  const visualTarget = useCallback(() => {
+    const p = projectRef.current;
+    const f = selectedId && findClip(p, selectedId);
+    if (f && f.track !== 'audio') return f.clip.id;
+    const hit = layoutMain(p).find((l) => timeRef.current >= l.start && timeRef.current < l.end);
+    return hit ? hit.clip.id : null;
+  }, [selectedId]);
+
+  const addEffect = useCallback((type) => {
+    const id = visualTarget();
+    if (!id) { notify('Select a clip (or put the playhead over one) to add an effect.'); return; }
+    update((p) => {
+      const f = findClip(p, id);
+      f.clip.effects = [...(f.clip.effects || []), { id: uid('fx'), type, amount: 0.6, speed: 1 }];
+    });
+    setSelectedId(id);
+  }, [visualTarget, update, notify]);
+
+  const applyFilter = useCallback((name) => {
+    const id = visualTarget();
+    if (!id) { notify('Select a clip to apply a filter.'); return; }
+    update((p) => {
+      const f = findClip(p, id);
+      f.clip.filter = name;
+      f.clip.adjust = { ...DEFAULT_ADJUST, ...FILTER_PRESETS[name] };
+    });
+    setSelectedId(id);
+  }, [visualTarget, update, notify]);
+
+  const setAspect = useCallback((aspect) => update((p) => {
+    p.settings = { ...p.settings, width: ASPECTS[aspect].width, height: ASPECTS[aspect].height, aspect };
+  }), [update]);
+
+  // ---------------------------------------------------------------- clip tools
+  const runTool = useCallback(async (op, params = {}) => {
+    const p0 = projectRef.current;
+    const f = selectedId && findClip(p0, selectedId);
+    if (!f || f.track === 'text') return;
+    const media = p0.media.find((m) => m.id === f.clip.mediaId);
+    if (!media) return;
+    const labels = {
+      reverse: 'Reversing', stabilize: 'Stabilizing', denoise: 'Reducing noise', freeze: 'Freezing frame',
+      extractAudio: 'Extracting audio', removeBg: 'Removing background',
+    };
+    const label = labels[op] || 'Changing voice';
+    const t = timeRef.current;
+    const lt = t - clipStart(p0, f.clip.id);
+    if (op === 'freeze') params.time = f.clip.in + Math.max(0, lt) * f.clip.speed;
+    const { thumb, strip, wave, ...slim } = media;
+    const info = await withTask(label, (taskId) => window.api.runTool({ op, media: slim, params, taskId }));
+    if (!info) return;
+    const rootMedia = p0.media.find((m) => m.id === (media.derivedFrom || media.id)) || media;
+    const suffix = {
+      reverse: '(reversed)', stabilize: '(stabilized)', denoise: '(clean audio)', extractAudio: '(audio)', removeBg: '(cutout)',
+      freeze: `· frame ${fmtTime(params.time || 0, false)}`,
+    }[op] || `(${op.slice(6)} voice)`;
+    const nm = { ...info, id: uid('media'), name: `${rootMedia.name} ${suffix}` };
+    update((p) => {
+      const g = findClip(p, f.clip.id);
+      if (!g) return;
+      const c = g.clip;
+      if (op === 'freeze') {
+        p.media.push(nm);
+        if (g.track === 'main') {
+          const newId = splitAt(p, c.id, t);
+          const at = p.tracks.main.findIndex((x) => x.id === c.id) + 1;
+          const still = makeMainClip(nm);
+          still.out = 3;
+          p.tracks.main.splice(at, 0, still);
+          if (!newId) { /* playhead at an edge: still goes after the clip */ }
+        } else {
+          const still = makeOverlayClip(nm, t, p);
+          still.out = 3;
+          still.transform = { ...c.transform };
+          p.tracks.overlay.push(still);
+        }
+      } else if (op === 'extractAudio') {
+        p.media.push(nm);
+        const a = makeAudioClip(nm, clipStart(p, c.id), p);
+        Object.assign(a, { in: c.in, out: c.out, speed: c.speed, volume: c.volume || 1 });
+        p.tracks.audio.push(a);
+        c.volume = 0;
+      } else if (op === 'removeBg') {
+        p.media.push({ ...nm, hidden: true, derivedFrom: media.id, op });
+        c.matteMediaId = nm.id;
+      } else {
+        const root = media.derivedFrom || media.id;
+        p.media.push({ ...nm, hidden: true, derivedFrom: root, op });
+        c.ops = [...(c.ops || []), op];
+        c.mediaId = nm.id;
+        if (op === 'reverse') {
+          const d = nm.duration || media.duration;
+          [c.in, c.out] = [Math.max(0, d - c.out), Math.min(d, d - c.in)];
+          c.reversed = !c.reversed;
+        }
+      }
+    });
+    notify(`${label.replace(/ing$/, 'ed').replace('Reduced noise', 'Noise reduced')}: done`);
+  }, [selectedId, update, withTask, notify]);
+
+  const restoreOriginal = useCallback(() => update((p) => {
+    const f = selectedId && findClip(p, selectedId);
+    if (!f) return;
+    const c = f.clip;
+    const m = p.media.find((x) => x.id === c.mediaId);
+    const rootId = m?.derivedFrom || c.mediaId;
+    const root = p.media.find((x) => x.id === rootId);
+    if (c.reversed && root) {
+      const d = root.duration;
+      [c.in, c.out] = [Math.max(0, d - c.out), Math.min(d, d - c.in)];
     }
-  }, [project, update, notify]);
+    c.mediaId = rootId;
+    c.reversed = false;
+    c.ops = [];
+    c.matteMediaId = null;
+  }), [selectedId, update]);
+
+  // ---------------------------------------------------------------- captions & voiceover
+  const generateCaptions = useCallback(async ({ model, language, style }) => {
+    const p0 = projectRef.current;
+    const t = mainDuration(p0);
+    if (!t) { notify('Add clips with speech first.'); return; }
+    const caps = await withTask('Generating captions', (taskId) =>
+      window.api.transcribe({ project: slimProject(p0), total: t, model, language, taskId }));
+    if (!caps) return;
+    if (!caps.length) { notify('No speech found.'); return; }
+    update((p) => {
+      const row = rowCount(p.tracks.text);
+      for (const cap of caps) {
+        const c = makeTextClip(cap.start, style || 'Caption', null, {
+          text: cap.text, duration: Math.max(0.3, cap.end - cap.start), kind: 'caption',
+          anim: { in: { type: 'pop', duration: 0.15 }, out: null, loop: null },
+        });
+        c.row = row;
+        p.tracks.text.push(c);
+      }
+    });
+    notify(`Added ${caps.length} captions`);
+  }, [update, withTask, notify]);
+
+  const removeCaptions = useCallback(() => update((p) => {
+    p.tracks.text = p.tracks.text.filter((c) => c.kind !== 'caption');
+  }), [update]);
+
+  const addRecording = useCallback(async (buffer, ext, start) => {
+    const info = await withTask('Saving voiceover', () => window.api.saveRecording(buffer, ext));
+    if (!info) return;
+    const m = { ...info, id: uid('media'), name: info.name };
+    update((p) => {
+      p.media.push(m);
+      p.tracks.audio.push(makeAudioClip(m, start, p));
+    });
+  }, [update, withTask]);
+
+  // ---------------------------------------------------------------- files
+  const save = useCallback(async (saveAs) => {
+    const file = await window.api.saveProject(projectRef.current, saveAs);
+    if (file) { update((p) => { p.filePath = file; }, { live: true }); notify(`Saved to ${file}`); }
+  }, [update, notify]);
 
   const open = useCallback(async () => {
     const p = await window.api.openProject();
-    if (p) { reset(p); setSelectedId(null); setTime(0); setPlaying(false); }
+    if (p) { reset(migrate(p)); setSelectedId(null); setTime(0); setPlaying(false); }
   }, [reset]);
 
   const newProj = useCallback(() => {
-    if (project.tracks.main.length && !window.confirm('Start a new project? Unsaved changes will be lost.')) return;
-    reset(newProject(project.settings.aspect)); setSelectedId(null); setTime(0); setPlaying(false);
-  }, [project, reset]);
+    const p0 = projectRef.current;
+    if (p0.tracks.main.length && !window.confirm('Start a new project? Unsaved changes will be lost.')) return;
+    reset(newProject(p0.settings.aspect)); setSelectedId(null); setTime(0); setPlaying(false);
+  }, [reset]);
 
-  // ---- keyboard -------------------------------------------------------------
+  // ---------------------------------------------------------------- keyboard
   const keyRef = useRef();
   keyRef.current = { split, del, undo, redo, save, duplicate, total: end, fps: project.settings.fps };
   useEffect(() => {
@@ -165,13 +387,14 @@ export default function App() {
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
       const k = keyRef.current;
       const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
       if (e.code === 'Space') { e.preventDefault(); setPlaying((p) => !p); }
-      else if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? k.redo : k.undo)(); }
-      else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); k.redo(); }
-      else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); k.save(e.shiftKey); }
-      else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); k.duplicate(); }
-      else if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); k.split(); }
-      else if (!mod && e.key.toLowerCase() === 's') k.split();
+      else if (mod && key === 'z') { e.preventDefault(); (e.shiftKey ? k.redo : k.undo)(); }
+      else if (mod && key === 'y') { e.preventDefault(); k.redo(); }
+      else if (mod && key === 's') { e.preventDefault(); k.save(e.shiftKey); }
+      else if (mod && key === 'd') { e.preventDefault(); k.duplicate(); }
+      else if (mod && key === 'b') { e.preventDefault(); k.split(); }
+      else if (!mod && key === 's') k.split();
       else if (e.key === 'Delete' || e.key === 'Backspace') k.del();
       else if (e.key === 'ArrowLeft') setTime((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / k.fps)));
       else if (e.key === 'ArrowRight') setTime((t) => Math.min(k.total, t + (e.shiftKey ? 1 : 1 / k.fps)));
@@ -183,7 +406,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Stop external file drops from navigating the window away.
   useEffect(() => {
     const prevent = (e) => { e.preventDefault(); };
     window.addEventListener('dragover', prevent);
@@ -191,7 +413,22 @@ export default function App() {
     return () => { window.removeEventListener('dragover', prevent); window.removeEventListener('drop', prevent); };
   }, []);
 
+  // Test / automation hook.
+  useEffect(() => {
+    window.__clipforge = {
+      getProject: () => projectRef.current,
+      setProject: (p) => reset(migrate(structuredClone(p))),
+      setTime, setSelectedId, setPlaying,
+      exportProject: (opts) => exportProject(projectRef.current, opts, (p) => { if (p.frame % 30 === 1) console.log(`export ${p.frame}/${p.frames} ${p.fps.toFixed(1)}fps`); }),
+    };
+  }, [reset]);
+
   const selected = selectedId ? findClip(project, selectedId) : null;
+  const actions = {
+    update, begin, commit, setProps, toggleKeyframe, setTransition, transitionAll, addEffect, applyFilter,
+    runTool, restoreOriginal, addText, addSticker, addToTimeline, generateCaptions, removeCaptions, addRecording,
+    setPlaying, setLeftTab, notify,
+  };
 
   return (
     <div className="app">
@@ -204,14 +441,13 @@ export default function App() {
       <div className="workspace">
         <LeftPanel
           project={project} busy={busy} onImport={importMedia} onFiles={importFiles}
-          onAdd={addToTimeline} onAddText={addText} selected={selected} update={update}
+          selected={selected} tab={leftTab} setTab={setLeftTab} actions={actions} time={time} playing={playing}
         />
         <Preview
           project={project} time={time} setTime={setTime} playing={playing} setPlaying={setPlaying}
-          total={total} selectedId={selectedId} setSelectedId={setSelectedId}
-          update={update} begin={begin} commit={commit}
+          total={total} selectedId={selectedId} setSelectedId={setSelectedId} actions={actions}
         />
-        <Inspector project={project} selected={selected} update={update} begin={begin} commit={commit} />
+        <Inspector project={project} selected={selected} time={time} actions={actions} />
       </div>
       <Timeline
         project={project} time={time} setTime={setTime} end={end}
@@ -219,10 +455,17 @@ export default function App() {
         update={update} begin={begin} commit={commit}
         zoom={zoom} setZoom={setZoom}
         onSplit={split} onDelete={del} onDuplicate={duplicate} onAddText={() => addText()}
-        onDropMedia={addToTimeline} onFiles={importFiles}
-        playing={playing}
+        onDropMedia={addToTimeline} onFiles={importFiles} playing={playing}
+        onTransition={(i) => { setSelectedId(project.tracks.main[i].id); setLeftTab('Transitions'); }}
       />
       {exportOpen && <ExportDialog project={project} onClose={() => setExportOpen(false)} />}
+      {task && (
+        <div className="task">
+          <span>{task.stage || task.label}…</span>
+          <div className="progress small"><div style={{ width: `${Math.round((task.progress || 0) * 100)}%` }} /></div>
+          <span className="dim">{Math.round((task.progress || 0) * 100)}%</span>
+        </div>
+      )}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
