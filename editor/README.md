@@ -26,7 +26,7 @@ npm install
 npm start        # build the UI and launch the app
 npm run dev      # development mode with hot reload
 npm test         # export-engine tests (uses the bundled FFmpeg)
-npm run dist     # build an installer for your OS into dist/ (.exe, .dmg or .AppImage)
+npm run dist     # build an installer for your OS into release/ (.exe, .dmg or .AppImage)
 ```
 
 ## Keyboard shortcuts
