@@ -41,14 +41,14 @@ Built from scratch with Electron, React, WebGL2 and FFmpeg.
 
 ## Install (desktop app)
 
-Installers are built automatically by GitHub Actions for every push (see `.github/workflows/desktop-build.yml`).
+The Windows installer is built automatically by GitHub Actions for every push (see `.github/workflows/desktop-build.yml`) and kept for 7 days.
 Open the repository's **Actions** tab, choose the latest **Build ClipForge desktop app** run, and download:
 
 | System | File | How to open |
 |---|---|---|
 | Windows 10/11 | `ClipForge-…-win-x64.exe` (installer) or `…-portable.exe` | Run the installer; it adds a desktop and Start-menu shortcut. Windows SmartScreen may warn because the app isn't code-signed: choose **More info → Run anyway**. |
 | macOS | not built automatically | On a Mac, run `npm run dist` (see below) to get a `.dmg`. The first time, right-click the app → **Open** (it isn't notarized by Apple). |
-| Linux | `ClipForge-…-linux-x86_64.AppImage` or `.deb` | AppImage: `chmod +x` it and double-click. Debian/Ubuntu: `sudo apt install ./ClipForge-…-linux-amd64.deb`. |
+| Linux | not built automatically | Run `npm run dist` on Linux to get an AppImage and a `.deb`. |
 
 To build an installer yourself on your own computer: `cd editor && npm install && npm run dist` (output in `editor/release/`).
 

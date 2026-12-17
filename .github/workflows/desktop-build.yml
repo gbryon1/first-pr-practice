@@ -16,9 +16,6 @@ jobs:
           - name: Windows
             os: windows-latest
             target: --win
-          - name: Linux
-            os: ubuntu-latest
-            target: --linux
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -39,7 +36,6 @@ jobs:
         run: node -e "require('./electron/ffmpeg').availableFilters().then(f => console.log(['vidstabdetect','rubberband','afftfilt','afftdn','deshake'].map(n => n + ':' + f.has(n)).join(' ')))"
 
       - name: Tests
-        if: runner.os == 'Linux'
         run: npm test
 
       - name: Build installers
@@ -54,9 +50,5 @@ jobs:
           name: ClipForge-${{ runner.os }}
           path: |
             editor/release/*.exe
-            editor/release/*.dmg
-            editor/release/*.zip
-            editor/release/*.AppImage
-            editor/release/*.deb
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
