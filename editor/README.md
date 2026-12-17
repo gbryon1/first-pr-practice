@@ -47,7 +47,7 @@ Open the repository's **Actions** tab, choose the latest **Build ClipForge deskt
 | System | File | How to open |
 |---|---|---|
 | Windows 10/11 | `ClipForge-…-win-x64.exe` (installer) or `…-portable.exe` | Run the installer; it adds a desktop and Start-menu shortcut. Windows SmartScreen may warn because the app isn't code-signed: choose **More info → Run anyway**. |
-| macOS (Apple Silicon) | `ClipForge-…-mac-arm64.dmg` | Open the .dmg, drag ClipForge to Applications. The first time, right-click the app → **Open** (it isn't notarized by Apple). |
+| macOS | not built automatically | On a Mac, run `npm run dist` (see below) to get a `.dmg`. The first time, right-click the app → **Open** (it isn't notarized by Apple). |
 | Linux | `ClipForge-…-linux-x86_64.AppImage` or `.deb` | AppImage: `chmod +x` it and double-click. Debian/Ubuntu: `sudo apt install ./ClipForge-…-linux-amd64.deb`. |
 
 To build an installer yourself on your own computer: `cd editor && npm install && npm run dist` (output in `editor/release/`).
