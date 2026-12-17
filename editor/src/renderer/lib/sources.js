@@ -79,7 +79,7 @@ export class PreviewSources {
     }
     const el = this.el(`vid:${layer.id}`, layer.media);
     // While seeking, keep showing the last good frame instead of flashing black.
-    if (el.readyState < 2 || !el.videoWidth || el.seeking) return { stale: true, key: `vid:${layer.id}` };
+    if (el.readyState < 2 || !el.videoWidth) return { stale: true, key: `vid:${layer.id}` };
     return { source: el, width: el.videoWidth, height: el.videoHeight, key: `vid:${layer.id}` };
   }
 
@@ -95,7 +95,10 @@ export class PreviewSources {
     el.volume = Math.max(0, Math.min(1, volume));
     if (playing) {
       if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate;
-      if (el.paused) { el.currentTime = desired; el.play().catch(() => {}); } else if (Math.abs(el.currentTime - desired) > 0.3) el.currentTime = desired;
+      if (el.paused) {
+        if (Math.abs(el.currentTime - desired) > 0.05) el.currentTime = desired;
+        el.play().catch(() => {});
+      } else if (Math.abs(el.currentTime - desired) > 0.3) el.currentTime = desired;
     } else {
       if (!el.paused) el.pause();
       if (!el.seeking && Math.abs(el.currentTime - desired) > 0.02) el.currentTime = desired;
@@ -103,7 +106,8 @@ export class PreviewSources {
   }
 
   /** Keeps media elements in step with the playhead and pauses everything else. */
-  syncAll(scene, project, t, playing) {
+  syncAll(scene, project, t, playing, { mute = false } = {}) {
+    const gain = mute ? 0 : 1;
     const active = new Set();
     const mainVol = (i) => (scene.transition ? (i === 0 ? 1 - scene.transition.p : scene.transition.p) : 1);
     const visual = [...scene.main.map((l, i) => ({ l, v: mainVol(i) })), ...scene.layers.map((l) => ({ l, v: 1 }))];
@@ -113,7 +117,7 @@ export class PreviewSources {
       const el = this.el(key, l.media);
       active.add(key);
       const vol = l.media.hasAudio ? (l.clip.volume ?? 1) * fadeAlpha(l.lt, l.dur, l.clip.fadeIn, l.clip.fadeOut) * v : 0;
-      PreviewSources.sync(el, l.srcTime, l.clip.speed || 1, playing, vol);
+      PreviewSources.sync(el, l.srcTime, l.clip.speed || 1, playing, vol * gain);
       if (l.matteMediaId) {
         const m = this.media.get(l.matteMediaId);
         if (m) {
@@ -131,7 +135,7 @@ export class PreviewSources {
       const key = `aud:${c.id}`;
       active.add(key);
       const lt = t - c.start;
-      PreviewSources.sync(this.el(key, m, 'audio'), c.in + lt * c.speed, c.speed, playing, c.volume * fadeAlpha(lt, dur, c.fadeIn, c.fadeOut));
+      PreviewSources.sync(this.el(key, m, 'audio'), c.in + lt * c.speed, c.speed, playing, c.volume * fadeAlpha(lt, dur, c.fadeIn, c.fadeOut) * gain);
     }
     const now = performance.now();
     for (const [key, e] of this.els) {
@@ -140,6 +144,28 @@ export class PreviewSources {
       if (now - e.used > 8000) this.drop(key);
     }
     this.text.prune(new Set(scene.layers.filter((l) => l.kind === 'text').map((l) => l.id)));
+    return active;
+  }
+
+  /**
+   * Gets videos that are about to appear ready: loads them and seeks them to their first frame while paused,
+   * so cuts and transitions don't flash black while a video element starts up.
+   */
+  prime(sceneAhead, activeKeys, lookahead) {
+    const ready = [];
+    for (const l of [...sceneAhead.main, ...sceneAhead.layers]) {
+      if (l.kind !== 'video') continue;
+      const key = `vid:${l.id}`;
+      if (activeKeys.has(key)) continue;
+      const el = this.el(key, l.media);
+      if (!el.paused) el.pause();
+      // Seek once, to the frame the clip will show when it first appears (not a moving target).
+      const sp = l.clip.speed || 1;
+      const target = l.srcTime - Math.min(l.lt, lookahead) * sp;
+      if (!el.seeking && Math.abs(el.currentTime - target) > 0.04) el.currentTime = target;
+      else if (!el.seeking && el.readyState >= 2 && el.videoWidth) ready.push({ key, el });
+    }
+    return ready;
   }
 
   dispose() { for (const k of [...this.els.keys()]) this.drop(k); }

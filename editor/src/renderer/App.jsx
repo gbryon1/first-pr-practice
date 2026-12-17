@@ -35,7 +35,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [leftTab, setLeftTab] = useState('Media');
   const [task, setTask] = useState(null); // { id, label, progress }
-  const [editRegion, setEditRegion] = useState(null); // { clipId, index } while placing a removal area
+  const [editRegion, setEditRegion] = useState(null);
+  const [hover, setHover] = useState(null); // item under the mouse in a catalog, previewed in the player
+  const hoverRef = useRef(null);
+  hoverRef.current = hover; // { clipId, index } while placing a removal area
   const timeRef = useRef(0);
   timeRef.current = time;
   const projectRef = useRef(project);
@@ -419,7 +422,7 @@ export default function App() {
     window.__clipforge = {
       getProject: () => projectRef.current,
       setProject: (p) => reset(migrate(structuredClone(p))),
-      setTime, setSelectedId, setPlaying,
+      setTime, setSelectedId, setPlaying, getHover: () => hoverRef.current,
       exportProject: (opts) => exportProject(projectRef.current, opts, (p) => { if (p.frame % 30 === 1) console.log(`export ${p.frame}/${p.frames} ${p.fps.toFixed(1)}fps`); }),
     };
   }, [reset]);
@@ -449,7 +452,7 @@ export default function App() {
     update, begin, commit, setProps, toggleKeyframe, setTransition, transitionAll, addEffect, applyFilter,
     runTool, restoreOriginal, addText, addSticker, addToTimeline, generateCaptions, removeCaptions, addRecording,
     setPlaying, setLeftTab, notify,
-    setEditRegion, setRegion, addRegion,
+    setEditRegion, setRegion, addRegion, setHover,
   };
 
   return (
@@ -467,7 +470,7 @@ export default function App() {
         />
         <Preview
           project={project} time={time} setTime={setTime} playing={playing} setPlaying={setPlaying}
-          total={total} selectedId={selectedId} setSelectedId={setSelectedId} actions={actions} editRegion={editRegion}
+          total={total} selectedId={selectedId} setSelectedId={setSelectedId} actions={actions} editRegion={editRegion} hover={hover}
         />
         <Inspector project={project} selected={selected} time={time} actions={actions} editRegion={editRegion} />
       </div>

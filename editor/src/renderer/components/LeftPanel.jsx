@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FILTER_PRESETS, TEXT_PRESETS, DEFAULT_ADJUST, fmtTime, visibleMedia } from '../lib/project.js';
 import { EFFECTS, TRANSITIONS, STICKERS } from '../lib/catalog.js';
+import { layoutMain } from '../lib/project.js';
+import HoverTile from './HoverTile.jsx';
 
 const TABS = [
   ['Media', '🎞️'], ['Audio', '🎵'], ['Text', '🔤'], ['Stickers', '😀'], ['Effects', '✨'],
@@ -103,6 +105,12 @@ export default function LeftPanel({ project, busy, onImport, onFiles, selected, 
   const mainIndex = selected?.track === 'main' ? selected.index : -1;
   const junction = mainIndex >= 0 && mainIndex < project.tracks.main.length - 1 ? mainIndex : -1;
   const currentTr = junction >= 0 ? project.tracks.main[junction].transition : null;
+  // Without a selected junction, transitions go on the one nearest the playhead.
+  let target = junction;
+  if (target < 0 && project.tracks.main.length > 1) {
+    let best = Infinity;
+    layoutMain(project).slice(0, -1).forEach((l) => { const d = Math.abs(l.end - time); if (d < best) { best = d; target = l.index; } });
+  }
   const selectedFx = selected && selected.track !== 'audio' ? (selected.clip.effects || []).map((e) => e.type) : [];
 
   const dropZone = {
@@ -145,15 +153,17 @@ export default function LeftPanel({ project, busy, onImport, onFiles, selected, 
           <div className="panel-body">
             <p className="hint">Adds a text layer at the playhead. Animate it from the inspector.</p>
             <div className="preset-grid">
-              <button className="text-preset" onClick={() => actions.addText()}><span style={{ fontWeight: 800 }}>Default</span></button>
+              <HoverTile className="text-preset" hover={{ kind: 'text', preset: null }} actions={actions} demo still={false} onClick={() => actions.addText()}>
+                <span className="tp-label" style={{ fontWeight: 800 }}>Default</span>
+              </HoverTile>
               {Object.entries(TEXT_PRESETS).map(([name, s]) => (
-                <button key={name} className="text-preset" onClick={() => actions.addText(name)}>
-                  <span style={{
+                <HoverTile key={name} className="text-preset" hover={{ kind: 'text', preset: name }} actions={actions} demo still={false} onClick={() => actions.addText(name)}>
+                  <span className="tp-label" style={{
                     fontWeight: s.fontWeight, color: s.color, background: s.background || 'transparent', fontFamily: s.fontFamily,
                     WebkitTextStroke: s.strokeWidth ? `1px ${s.stroke}` : undefined,
                     textShadow: s.shadow ? `0 0 8px ${s.shadow}` : undefined, padding: '2px 6px', borderRadius: 4,
                   }}>{name}</span>
-                </button>
+                </HoverTile>
               ))}
             </div>
           </div>
@@ -163,22 +173,25 @@ export default function LeftPanel({ project, busy, onImport, onFiles, selected, 
           <div className="panel-body">
             <p className="hint">Click to drop a sticker at the playhead. Drag it in the preview to place it.</p>
             <div className="sticker-grid">
-              {STICKERS.map((s) => <button key={s} className="sticker" onClick={() => actions.addSticker(s)}>{s}</button>)}
+              {STICKERS.map((s) => (
+                <HoverTile key={s} className="sticker" hover={{ kind: 'sticker', emoji: s }} actions={actions} onClick={() => actions.addSticker(s)}>{s}</HoverTile>
+              ))}
             </div>
           </div>
         )}
 
         {tab === 'Effects' && (
           <div className="panel-body">
-            <p className="hint">{selected && selected.track !== 'audio' ? 'Click to add to the selected clip. Stack as many as you like.' : 'Select a clip, or the effect goes on the main clip under the playhead.'}</p>
+            <p className="hint">Hover to preview on your video, click to add. {selected && selected.track !== 'audio' ? 'Goes on the selected clip; stack as many as you like.' : 'Goes on the selected clip, or the main clip under the playhead.'}</p>
             {Object.entries(grouped(EFFECTS)).map(([cat, list]) => (
               <div key={cat} className="cat">
                 <h5>{cat}</h5>
                 <div className="fx-grid">
                   {list.map((fx) => (
-                    <button key={fx.id} className={`fx-tile ${selectedFx.includes(fx.id) ? 'active' : ''}`} onClick={() => actions.addEffect(fx.id)} data-fx={fx.id}>
-                      <span className="fx-ic">{fx.icon}</span><span>{fx.name}</span>
-                    </button>
+                    <HoverTile key={fx.id} className={`fx-tile ${selectedFx.includes(fx.id) ? 'active' : ''}`} data-fx={fx.id}
+                      hover={{ kind: 'effect', id: fx.id }} actions={actions} demo onClick={() => actions.addEffect(fx.id)}>
+                      <span className="fx-name">{fx.name}</span>
+                    </HoverTile>
                   ))}
                 </div>
               </div>
@@ -189,7 +202,7 @@ export default function LeftPanel({ project, busy, onImport, onFiles, selected, 
         {tab === 'Transitions' && (
           <div className="panel-body">
             {junction < 0 ? (
-              <p className="hint">Select a clip on the main track (not the last one), or click a ⧓ marker between two clips. The transition plays from that clip into the next.</p>
+              <p className="hint">Hover to preview, click to add. It goes on the ⧓ marker you selected, or the one nearest the playhead.</p>
             ) : (
               <p className="hint">Between clip {junction + 1} and {junction + 2}{currentTr ? `: ${TRANSITIONS.find((t) => t.id === currentTr.type)?.name}` : ''}</p>
             )}
@@ -211,11 +224,15 @@ export default function LeftPanel({ project, busy, onImport, onFiles, selected, 
                 <h5>{cat}</h5>
                 <div className="fx-grid">
                   {list.map((tr) => (
-                    <button key={tr.id} disabled={junction < 0} data-tr={tr.id}
+                    <HoverTile key={tr.id} data-tr={tr.id}
                       className={`fx-tile tr ${currentTr?.type === tr.id ? 'active' : ''}`}
-                      onClick={() => actions.setTransition(junction, tr.id, trDur)}>
-                      <span className={`tr-ic tr-${tr.cat}`} /><span>{tr.name}</span>
-                    </button>
+                      hover={{ kind: 'transition', id: tr.id }} actions={actions} demo
+                      onClick={() => {
+                        if (target < 0) { actions.notify('Add at least two clips to the main track to use a transition.'); return; }
+                        actions.setTransition(target, tr.id, trDur);
+                      }}>
+                      <span className="fx-name">{tr.name}</span>
+                    </HoverTile>
                   ))}
                 </div>
               </div>
@@ -225,17 +242,18 @@ export default function LeftPanel({ project, busy, onImport, onFiles, selected, 
 
         {tab === 'Filters' && (
           <div className="panel-body">
-            <p className="hint">Applies to the selected clip (or the main clip under the playhead). Fine-tune under Adjust.</p>
+            <p className="hint">Hover to preview on your video, click to apply. Fine-tune under Adjust.</p>
             <div className="filter-grid">
               {Object.entries(FILTER_PRESETS).map(([name, vals]) => {
-                const target = selected && selected.track !== 'audio' && selected.track !== 'text' ? selected.clip : null;
-                const m = target && project.media.find((x) => x.id === target.mediaId);
+                const fClip = selected && selected.track !== 'audio' && selected.track !== 'text' ? selected.clip : null;
+                const m = fClip && project.media.find((x) => x.id === fClip.mediaId);
                 const thumb = m?.thumb || media.find((x) => x.thumb)?.thumb;
                 return (
-                  <button key={name} className={`filter-tile ${target?.filter === name ? 'active' : ''}`} onClick={() => actions.applyFilter(name)}>
-                    <div className="thumb" style={{ backgroundImage: thumb ? `url(${thumb})` : undefined, filter: cssLook(vals) }} />
+                  <HoverTile key={name} className={`filter-tile ${fClip?.filter === name ? 'active' : ''}`} hover={{ kind: 'filter', id: name }} actions={actions}
+                    demo={!thumb} onClick={() => actions.applyFilter(name)}>
+                    {thumb && <div className="thumb" style={{ backgroundImage: `url(${thumb})`, filter: cssLook(vals) }} />}
                     <span>{name}</span>
-                  </button>
+                  </HoverTile>
                 );
               })}
             </div>

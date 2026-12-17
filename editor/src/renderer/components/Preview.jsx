@@ -1,14 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { fmtTime, clipStart, findClip } from '../lib/project.js';
 import { transformAt } from '../lib/animate.js';
 import { buildScene } from '../lib/scene.js';
 import { Compositor } from '../lib/gl/compositor.js';
 import { PreviewSources } from '../lib/sources.js';
 import { layoutText } from '../lib/draw.js';
+import { applyHover, loopTime } from '../lib/hover.js';
 
 const MAX_PREVIEW = 1280;
 
-export default function Preview({ project, time, setTime, playing, setPlaying, total, selectedId, setSelectedId, actions, editRegion }) {
+export default function Preview({ project, time, setTime, playing, setPlaying, total, selectedId, setSelectedId, actions, editRegion, hover }) {
   const canvasRef = useRef(null);
   const boxRef = useRef(null);
   const regionRef = useRef(null);
@@ -23,7 +24,15 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
   const k = Math.min(1, MAX_PREVIEW / Math.max(W, H));
   const pw = Math.round(W * k);
   const ph = Math.round(H * k);
-  live.current = { project, time, playing, total, selectedId, pw, ph, editRegion };
+  // While the mouse is over an effect / transition / filter / text / animation, the player loops a demo of it
+  // on a temporary copy of the project. Nothing is saved until the item is clicked.
+  const hoverState = useMemo(
+    () => (hover ? applyHover(project, hover, { time: live.current.time ?? time, selectedId }) : null),
+    [hover, project, selectedId], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const hoverSince = useRef(0);
+  useEffect(() => { hoverSince.current = performance.now(); }, [hover]);
+  live.current = { project, time, playing, total, selectedId, pw, ph, editRegion, hoverState };
 
   useEffect(() => {
     try {
@@ -56,12 +65,30 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
         setTime(t);
       }
       const src = sources.current;
-      src.setProject(s.project);
+      let proj = s.project;
+      let rolling = s.playing && t < s.total;
+      const hs = !s.playing && s.hoverState;
+      if (hs) {
+        proj = hs.project;
+        t = hs.window ? loopTime(hs.window, hoverSince.current, now) : hs.time;
+        rolling = !!hs.window;
+      }
+      src.setProject(proj);
       src.H = s.ph;
-      const scene = buildScene(s.project, t);
-      src.syncAll(scene, s.project, t, s.playing && t < s.total);
+      const scene = buildScene(proj, t);
+      const active = src.syncAll(scene, proj, t, rolling, { mute: !!hs });
+      // Look ahead: pre-load the next clip (or the start of a looping hover preview).
+      if (rolling || hs) {
+        const ready = src.prime(buildScene(proj, t + 0.6), active, 0.6);
+        if (hs && hs.window) ready.push(...src.prime(buildScene(proj, hs.window[0]), active, 0));
+        // Hand pre-loaded first frames to the GPU so the clip never starts on a black frame.
+        for (const { key, el } of ready) {
+          comp.current.upload(key, { source: el, width: el.videoWidth, height: el.videoHeight, version: `p${el.currentTime}` });
+        }
+      }
       comp.current.render(scene, src, { W: s.pw, H: s.ph, background: s.project.settings.background, toScreen: true });
       if (comp.current.frame % 90 === 0) comp.current.gc(240);
+      window.__previewInfo = { t, hover: !!hs, frame: comp.current.frame };
       measure(scene, s);
       positionBox(s);
       positionRegion(s);
@@ -255,6 +282,7 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
         </div>
         {!project.tracks.main.length && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
         {glError && <div className="stage-empty error">{glError}</div>}
+        {hoverState && !playing && <div className="preview-badge">Preview</div>}
       </div>
       <div className="transport">
         <span className="tc">{fmtTime(time)}</span>

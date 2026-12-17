@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { DEFAULT_ADJUST, FONTS, FILTER_PRESETS, BLEND_MODES, clipDuration, fmtTime, clipStart, freeDuration } from '../lib/project.js';
 import { transformAt, keyframeAt, ANIM_IN, ANIM_OUT, ANIM_LOOP } from '../lib/animate.js';
 import { EFFECTS, MASKS } from '../lib/catalog.js';
+import HoverTile from './HoverTile.jsx';
 
 function Slider({ label, value, min, max, step = 0.01, onChange, begin, commit, format = (v) => v, reset, kf }) {
   return (
@@ -81,23 +82,33 @@ function TransformSection({ clip, lt, actions, isText }) {
   );
 }
 
-function AnimationTab({ clip, set, once, sl, isText }) {
+function AnimationTab({ clip, set, once, sl, isText, actions }) {
   const anim = clip.anim || {};
   const pick = (slot, catalog, defDur) => (
     <Section title={{ in: 'In', out: 'Out', loop: 'Loop' }[slot]}>
-      <select value={anim[slot]?.type || ''} onChange={(e) => once((c) => {
-        c.anim = { ...(c.anim || {}), [slot]: e.target.value ? { type: e.target.value, duration: c.anim?.[slot]?.duration || defDur } : null };
-      })}>
-        <option value="">None</option>
-        {Object.entries(catalog).filter(([k]) => isText || k !== 'typewriter').map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-      </select>
+      <div className="anim-grid">
+        {[['', 'None'], ...Object.entries(catalog).filter(([k]) => isText || k !== 'typewriter')].map(([k, v]) => (
+          <HoverTile
+            key={k || 'none'} className={`anim-chip ${(anim[slot]?.type || '') === k ? 'active' : ''}`}
+            hover={{ kind: 'anim', slot, type: k || null }} actions={actions}
+            onClick={() => once((c) => {
+              c.anim = { ...(c.anim || {}), [slot]: k ? { type: k, duration: c.anim?.[slot]?.duration || defDur } : null };
+            })}
+          >{v}</HoverTile>
+        ))}
+      </div>
       {anim[slot] && (
         <Slider label={slot === 'loop' ? 'Cycle length' : 'Duration'} value={anim[slot].duration} min={0.1} max={slot === 'loop' ? 4 : 3} step={0.05}
           onChange={(v) => set((c) => { c.anim[slot].duration = v; })} format={sec} {...sl} />
       )}
     </Section>
   );
-  return <>{pick('in', ANIM_IN, 0.5)}{pick('out', ANIM_OUT, 0.5)}{pick('loop', ANIM_LOOP, 1)}</>;
+  return (
+    <>
+      <p className="hint small">Hover an animation to preview it on this clip, click to use it.</p>
+      {pick('in', ANIM_IN, 0.5)}{pick('out', ANIM_OUT, 0.5)}{pick('loop', ANIM_LOOP, 1)}
+    </>
+  );
 }
 
 function EffectsTab({ clip, set, once, sl, actions }) {
@@ -230,7 +241,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
               </Section>
             </>
           )}
-          {tab === 'Animation' && <AnimationTab clip={clip} set={set} once={once} sl={sl} isText />}
+          {tab === 'Animation' && <AnimationTab clip={clip} set={set} once={once} sl={sl} isText actions={actions} />}
           {tab === 'Effects' && <EffectsTab clip={clip} set={set} once={once} sl={sl} actions={actions} />}
         </div>
       </aside>
@@ -339,7 +350,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
           </>
         )}
 
-        {tab === 'Animation' && <AnimationTab clip={clip} set={set} once={once} sl={sl} />}
+        {tab === 'Animation' && <AnimationTab clip={clip} set={set} once={once} sl={sl} actions={actions} />}
         {tab === 'Effects' && <EffectsTab clip={clip} set={set} once={once} sl={sl} actions={actions} />}
 
         {tab === 'Adjust' && (
