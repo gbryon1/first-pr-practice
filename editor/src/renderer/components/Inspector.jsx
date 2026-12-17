@@ -126,7 +126,7 @@ function EffectsTab({ clip, set, once, sl, actions }) {
   );
 }
 
-export default function Inspector({ project, selected, time, actions }) {
+export default function Inspector({ project, selected, time, actions, editRegion }) {
   const [tabs, setTabs] = useState({});
   const [voice, setVoice] = useState('chipmunk');
   const [stab, setStab] = useState(0.5);
@@ -163,7 +163,7 @@ export default function Inspector({ project, selected, time, actions }) {
   const sl = { begin, commit };
   const media = project.media.find((m) => m.id === clip.mediaId);
   const lt = Math.max(0, Math.min(freeDuration(track, clip), time - clipStart(project, clip.id)));
-  const tabList = { visual: ['Video', 'Animation', 'Effects', 'Adjust', 'Mask', 'Cutout', 'Tools'], text: ['Text', 'Position', 'Animation', 'Effects'], audio: ['Audio', 'Tools'] }[kind];
+  const tabList = { visual: ['Video', 'Animation', 'Effects', 'Adjust', 'Mask', 'Cutout', 'Remove', 'Tools'], text: ['Text', 'Position', 'Animation', 'Effects'], audio: ['Audio', 'Tools'] }[kind];
   const tab = tabList.includes(tabs[kind]) ? tabs[kind] : tabList[0];
   const setTab = (t) => setTabs({ ...tabs, [kind]: t });
 
@@ -382,6 +382,35 @@ export default function Inspector({ project, selected, time, actions }) {
                 <label className="check"><input type="checkbox" checked={mask.invert} onChange={(e) => once((c) => { c.mask = { ...c.mask, invert: e.target.checked }; })} /> Invert</label>
               </>
             )}
+          </Section>
+        )}
+
+        {tab === 'Remove' && (
+          <Section title="Logo & object remover">
+            <p className="hint small">Hide a fixed logo, timestamp, burned-in text or small object in footage you own or have rights to. Add an area, drag it over the spot in the preview, and pick how to hide it.</p>
+            {(clip.removals || []).map((r, i) => {
+              const editing = editRegion && editRegion.clipId === clip.id && editRegion.index === i;
+              const setR = (k) => (v) => actions.setRegion(clip.id, i, { [k]: v }, { live: true });
+              return (
+                <div className={`fx-item ${editing ? 'editing' : ''}`} key={r.id}>
+                  <div className="fx-head">
+                    <label><input type="checkbox" checked={r.enabled !== false} onChange={(e) => once((c) => { c.removals[i].enabled = e.target.checked; })} /> Area {i + 1}</label>
+                    <span>
+                      <button className={`ghost small ${editing ? 'on' : ''}`} onClick={() => actions.setEditRegion(editing ? null : { clipId: clip.id, index: i })}>{editing ? 'Done' : 'Move'}</button>
+                      <button className="ghost small" onClick={() => { actions.setEditRegion(null); once((c) => { c.removals.splice(i, 1); }); }}>✕</button>
+                    </span>
+                  </div>
+                  <Seg wide value={r.mode} options={[['fill', 'Fill'], ['blur', 'Blur'], ['pixelate', 'Pixelate']]} onChange={(m) => actions.setRegion(clip.id, i, { mode: m })} />
+                  <Slider label="X" value={r.x} min={0} max={1} onChange={setR('x')} format={pct} {...sl} />
+                  <Slider label="Y" value={r.y} min={0} max={1} onChange={setR('y')} format={pct} {...sl} />
+                  <Slider label="Width" value={r.w} min={0.01} max={1} onChange={setR('w')} format={pct} {...sl} />
+                  <Slider label="Height" value={r.h} min={0.01} max={1} onChange={setR('h')} format={pct} {...sl} />
+                  <Slider label="Edge softness" value={r.feather ?? 0.06} min={0} max={0.5} onChange={setR('feather')} format={pct} {...sl} />
+                </div>
+              );
+            })}
+            <button className="ghost wide" disabled={(clip.removals || []).length >= 4} onClick={() => actions.addRegion(clip.id)}>＋ Add area</button>
+            <p className="hint small">Fill works best on small marks over simple backgrounds; use Blur or Pixelate over busy detail. Up to 4 areas per clip.</p>
           </Section>
         )}
 

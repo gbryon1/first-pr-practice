@@ -227,6 +227,22 @@ export class Compositor {
       this.set1f('u_mfeather', mk.feather || 0.001);
       this.set1i('u_minv', mk.invert ? 1 : 0);
     }
+    const rm = (layer.removals || []).filter((r) => r.enabled !== false).slice(0, 4);
+    this.set1i('u_rmCount', rm.length);
+    if (rm.length) {
+      const MODES = { fill: 0, blur: 1, pixelate: 2 };
+      const rects = new Float32Array(16);
+      const modes = new Int32Array(4);
+      const feathers = new Float32Array(4);
+      rm.forEach((r, i) => {
+        rects.set([r.x, r.y, r.w, r.h], i * 4);
+        modes[i] = MODES[r.mode] ?? 0;
+        feathers[i] = r.feather ?? 0.06;
+      });
+      gl.uniform4fv(this.u('u_rm[0]'), rects);
+      gl.uniform1iv(this.u('u_rmMode[0]'), modes);
+      gl.uniform1fv(this.u('u_rmFeather[0]'), feathers);
+    }
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.draw();

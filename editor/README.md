@@ -31,6 +31,8 @@ Built from scratch with Electron, React, WebGL2 and FFmpeg.
 - **Background removal** for people (MODNet) or any subject (RMBG-1.4): produces a cut-out you can place over any background.
 - The first use downloads the model once (40–250 MB) into the app's data folder; afterwards it works offline.
 
+**Logo & object remover**: draw up to 4 areas per clip (drag and resize them in the preview) to hide a fixed logo, timestamp, burned-in text or small object in footage you own or have rights to. Each area can be filled from its surroundings, blurred, or pixelated, with adjustable edge softness. Areas follow the clip's position, scale and rotation, and look the same in the export.
+
 **Clip tools**: reverse, stabilize (vidstab), freeze frame, extract audio, noise reduction, voice changer (chipmunk, high, deep, monster, robot, echo, hall, telephone, megaphone, underwater), restore original.
 
 **Audio**: music and sound tracks with volume and fades, voiceover recording straight onto the timeline, automatic crossfades under transitions.

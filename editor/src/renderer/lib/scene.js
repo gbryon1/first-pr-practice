@@ -29,6 +29,7 @@ function visualLayer(clip, media, lt, dur, isMain) {
     blend: isMain ? 'normal' : clip.blend || 'normal',
     fit: clip.fit || 'contain',
     matteMediaId: clip.matteMediaId || null,
+    removals: clip.removals || [],
   };
 }
 

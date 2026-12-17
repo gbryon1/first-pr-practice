@@ -35,6 +35,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [leftTab, setLeftTab] = useState('Media');
   const [task, setTask] = useState(null); // { id, label, progress }
+  const [editRegion, setEditRegion] = useState(null); // { clipId, index } while placing a removal area
   const timeRef = useRef(0);
   timeRef.current = time;
   const projectRef = useRef(project);
@@ -400,7 +401,7 @@ export default function App() {
       else if (e.key === 'ArrowRight') setTime((t) => Math.min(k.total, t + (e.shiftKey ? 1 : 1 / k.fps)));
       else if (e.key === 'Home') setTime(0);
       else if (e.key === 'End') setTime(k.total);
-      else if (e.key === 'Escape') setSelectedId(null);
+      else if (e.key === 'Escape') { setEditRegion(null); setSelectedId(null); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -423,11 +424,32 @@ export default function App() {
     };
   }, [reset]);
 
+  /** Removal areas (logo / object remover) live on the clip as normalised rectangles. */
+  const setRegion = useCallback((clipId, index, patch, opts) => update((p) => {
+    const f = findClip(p, clipId);
+    const r = f?.clip.removals?.[index];
+    if (r) Object.assign(r, patch);
+  }, opts), [update]);
+
+  const addRegion = useCallback((clipId) => {
+    const f = findClip(projectRef.current, clipId);
+    const n = f?.clip.removals?.length || 0;
+    if (!f || n >= 4) return;
+    update((p) => {
+      const c = findClip(p, clipId).clip;
+      c.removals = [...(c.removals || []), { id: uid('rm'), x: 0.74, y: 0.04, w: 0.22, h: 0.12, mode: 'fill', feather: 0.06 }];
+    });
+    setEditRegion({ clipId, index: n });
+  }, [update]);
+
+  useEffect(() => { if (editRegion && editRegion.clipId !== selectedId) setEditRegion(null); }, [selectedId, editRegion]);
+
   const selected = selectedId ? findClip(project, selectedId) : null;
   const actions = {
     update, begin, commit, setProps, toggleKeyframe, setTransition, transitionAll, addEffect, applyFilter,
     runTool, restoreOriginal, addText, addSticker, addToTimeline, generateCaptions, removeCaptions, addRecording,
     setPlaying, setLeftTab, notify,
+    setEditRegion, setRegion, addRegion,
   };
 
   return (
@@ -445,9 +467,9 @@ export default function App() {
         />
         <Preview
           project={project} time={time} setTime={setTime} playing={playing} setPlaying={setPlaying}
-          total={total} selectedId={selectedId} setSelectedId={setSelectedId} actions={actions}
+          total={total} selectedId={selectedId} setSelectedId={setSelectedId} actions={actions} editRegion={editRegion}
         />
-        <Inspector project={project} selected={selected} time={time} actions={actions} />
+        <Inspector project={project} selected={selected} time={time} actions={actions} editRegion={editRegion} />
       </div>
       <Timeline
         project={project} time={time} setTime={setTime} end={end}

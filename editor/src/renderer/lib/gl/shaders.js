@@ -72,7 +72,69 @@ uniform vec4 u_mrect;
 uniform float u_mrot, u_mfeather;
 uniform bool u_minv;
 
-vec4 S(vec2 uv) { return texture(u_src, uv); }
+uniform int u_rmCount;
+uniform vec4 u_rm[4];        // removal regions in clip uv: x, y, w, h
+uniform int u_rmMode[4];     // 0 fill from surroundings, 1 blur, 2 pixelate
+uniform float u_rmFeather[4];
+
+vec4 R(vec2 uv) { return texture(u_src, uv); }
+
+// Fills a rectangle from its border, like a soft delogo: each pixel mixes the nearest border
+// samples on its row and column, weighted by distance, with the border band averaged to hide edges.
+vec4 fillRegion(vec2 uv, vec4 r) {
+  vec2 tx = 1.0 / u_srcSize;
+  vec2 m = tx * 2.0;
+  float x0 = r.x - m.x, x1 = r.x + r.z + m.x, y0 = r.y - m.y, y1 = r.y + r.w + m.y;
+  vec4 L = vec4(0.0), Rr = vec4(0.0), T = vec4(0.0), B = vec4(0.0);
+  for (int k = -2; k <= 2; k++) {
+    float fk = float(k);
+    vec2 dy = vec2(0.0, fk * tx.y * 2.0), dx = vec2(fk * tx.x * 2.0, 0.0);
+    L += R(vec2(x0, uv.y) + dy - vec2(fk * fk * tx.x, 0.0));
+    Rr += R(vec2(x1, uv.y) + dy + vec2(fk * fk * tx.x, 0.0));
+    T += R(vec2(uv.x, y0) + dx - vec2(0.0, fk * fk * tx.y));
+    B += R(vec2(uv.x, y1) + dx + vec2(0.0, fk * fk * tx.y));
+  }
+  vec2 px = uv * u_srcSize;
+  float wl = 1.0 / (px.x - x0 * u_srcSize.x + 1.0);
+  float wr = 1.0 / (x1 * u_srcSize.x - px.x + 1.0);
+  float wt = 1.0 / (px.y - y0 * u_srcSize.y + 1.0);
+  float wb = 1.0 / (y1 * u_srcSize.y - px.y + 1.0);
+  return (L * wl + Rr * wr + T * wt + B * wb) / (5.0 * (wl + wr + wt + wb));
+}
+
+vec4 S(vec2 uv) {
+  vec4 c = R(uv);
+  for (int i = 0; i < 4; i++) {
+    if (i >= u_rmCount) break;
+    vec4 r = u_rm[i];
+    vec2 lo = r.xy, hi = r.xy + r.zw;
+    if (uv.x < lo.x || uv.y < lo.y || uv.x > hi.x || uv.y > hi.y) continue;
+    vec4 f;
+    if (u_rmMode[i] == 0) f = fillRegion(uv, r);
+    else if (u_rmMode[i] == 1) {
+      f = vec4(0.0);
+      float radPx = max(6.0, 0.35 * min(r.z * u_srcSize.x, r.w * u_srcSize.y));
+      for (int j = 0; j < 64; j++) {
+        float fj = float(j);
+        float a = fj * 2.39996;
+        f += R(uv + vec2(cos(a), sin(a)) * radPx * sqrt((fj + 0.5) / 64.0) / u_srcSize);
+      }
+      f /= 64.0;
+    } else {
+      // Mosaic: each block is the average of its area (4x4 samples).
+      vec2 cell = vec2(max(min(r.z * u_srcSize.x, r.w * u_srcSize.y) / 4.0, 8.0)) / u_srcSize;
+      vec2 c0 = floor((uv - lo) / cell) * cell + lo;
+      f = vec4(0.0);
+      for (int a = 0; a < 4; a++) for (int b = 0; b < 4; b++) f += R(c0 + (vec2(float(a), float(b)) + 0.5) * cell / 4.0);
+      f /= 16.0;
+    }
+    // Feather: blend in over the outer part of the box.
+    vec2 d = min(uv - lo, hi - uv) * u_srcSize;
+    float fe = max(u_rmFeather[i] * min(r.z * u_srcSize.x, r.w * u_srcSize.y), 0.001);
+    c = mix(c, f, smoothstep(0.0, fe, min(d.x, d.y)));
+  }
+  return c;
+}
 
 vec2 cbcr(vec3 c) { return vec2(-0.169 * c.r - 0.331 * c.g + 0.5 * c.b, 0.5 * c.r - 0.419 * c.g - 0.081 * c.b); }
 

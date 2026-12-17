@@ -196,3 +196,13 @@ input[type=color].swatch { width: 28px; flex: none; }
 code { background: var(--bg); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
 .toast { position: fixed; bottom: 330px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; z-index: 200; box-shadow: 0 8px 24px rgba(0,0,0,.4); max-width: 60vw; }
 .task { position: fixed; top: 56px; left: 50%; transform: translateX(-50%); width: 420px; display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--line); padding: 10px 14px; border-radius: 8px; z-index: 200; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+
+.region-box { position: absolute; display: none; border: 1.5px dashed #fbbf24; background: rgba(251,191,36,.08); cursor: move; transform-origin: center; z-index: 5; }
+.region-box .h { position: absolute; width: 10px; height: 10px; background: #fbbf24; border-radius: 2px; }
+.region-box .tl { left: -6px; top: -6px; cursor: nwse-resize; }
+.region-box .tr { right: -6px; top: -6px; cursor: nesw-resize; }
+.region-box .bl { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.region-box .br { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.region-label { position: absolute; left: 0; top: -18px; font-size: 10px; color: #fbbf24; text-transform: uppercase; letter-spacing: .6px; pointer-events: none; }
+.fx-item.editing { border-color: #fbbf24; }
+button.on { color: #fbbf24; }

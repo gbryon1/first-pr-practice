@@ -8,9 +8,10 @@ import { layoutText } from '../lib/draw.js';
 
 const MAX_PREVIEW = 1280;
 
-export default function Preview({ project, time, setTime, playing, setPlaying, total, selectedId, setSelectedId, actions }) {
+export default function Preview({ project, time, setTime, playing, setPlaying, total, selectedId, setSelectedId, actions, editRegion }) {
   const canvasRef = useRef(null);
   const boxRef = useRef(null);
+  const regionRef = useRef(null);
   const comp = useRef(null);
   const sources = useRef(null);
   const live = useRef({});
@@ -22,7 +23,7 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
   const k = Math.min(1, MAX_PREVIEW / Math.max(W, H));
   const pw = Math.round(W * k);
   const ph = Math.round(H * k);
-  live.current = { project, time, playing, total, selectedId, pw, ph };
+  live.current = { project, time, playing, total, selectedId, pw, ph, editRegion };
 
   useEffect(() => {
     try {
@@ -63,6 +64,7 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
       if (comp.current.frame % 90 === 0) comp.current.gc(240);
       measure(scene, s);
       positionBox(s);
+      positionRegion(s);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
@@ -106,6 +108,73 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
     box.style.top = `${r.top - parent.top + g.cy * sx - (g.h * sx) / 2}px`;
     box.style.transform = `rotate(${g.rot}deg)`;
   }
+
+  /** The removal area being placed, drawn in the clip's own (rotated, scaled) frame. */
+  function regionGeo(s) {
+    const er = s.editRegion;
+    if (!er) return null;
+    const g = geo.current.get(er.clipId);
+    const f = findClip(s.project, er.clipId);
+    const r = f?.clip.removals?.[er.index];
+    if (!g || !r) return null;
+    const a = (g.rot * Math.PI) / 180;
+    const lx = (r.x + r.w / 2 - 0.5) * g.w;
+    const ly = (r.y + r.h / 2 - 0.5) * g.h;
+    return { g, r, cx: g.cx + lx * Math.cos(a) - ly * Math.sin(a), cy: g.cy + lx * Math.sin(a) + ly * Math.cos(a), w: r.w * g.w, h: r.h * g.h };
+  }
+
+  function positionRegion(s) {
+    const box = regionRef.current;
+    const canvas = canvasRef.current;
+    if (!box || !canvas) return;
+    const rg = regionGeo(s);
+    if (!rg) { box.style.display = 'none'; return; }
+    if (boxRef.current) boxRef.current.style.display = 'none';
+    const rc = canvas.getBoundingClientRect();
+    const parent = box.parentElement.getBoundingClientRect();
+    const sx = rc.width / s.pw;
+    box.style.display = 'block';
+    box.style.width = `${rg.w * sx}px`;
+    box.style.height = `${rg.h * sx}px`;
+    box.style.left = `${rc.left - parent.left + rg.cx * sx - (rg.w * sx) / 2}px`;
+    box.style.top = `${rc.top - parent.top + rg.cy * sx - (rg.h * sx) / 2}px`;
+    box.style.transform = `rotate(${rg.g.rot}deg)`;
+  }
+
+  const startRegionDrag = (e, mode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const s = live.current;
+    const rg = regionGeo(s);
+    if (!rg) return;
+    const { g, r } = rg;
+    const r0 = { ...r };
+    const p0 = toCanvas(e);
+    const a = (g.rot * Math.PI) / 180;
+    actions.begin();
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const move = (ev) => {
+      const p = toCanvas(ev);
+      const dx = p.x - p0.x;
+      const dy = p.y - p0.y;
+      const du = (dx * Math.cos(a) + dy * Math.sin(a)) / g.w;
+      const dv = (-dx * Math.sin(a) + dy * Math.cos(a)) / g.h;
+      const n = { ...r0 };
+      if (mode === 'move') { n.x = clamp(r0.x + du, 0, 1 - r0.w); n.y = clamp(r0.y + dv, 0, 1 - r0.h); }
+      if (mode.includes('l')) { n.x = clamp(r0.x + du, 0, r0.x + r0.w - 0.01); n.w = r0.x + r0.w - n.x; }
+      if (mode.includes('r')) n.w = clamp(r0.w + du, 0.01, 1 - r0.x);
+      if (mode.includes('t')) { n.y = clamp(r0.y + dv, 0, r0.y + r0.h - 0.01); n.h = r0.y + r0.h - n.y; }
+      if (mode.includes('b')) n.h = clamp(r0.h + dv, 0.01, 1 - r0.y);
+      actions.setRegion(s.editRegion.clipId, s.editRegion.index, { x: n.x, y: n.y, w: n.w, h: n.h }, { live: true });
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      actions.commit();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
 
   const toCanvas = (e) => {
     const r = canvasRef.current.getBoundingClientRect();
@@ -179,6 +248,10 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
         <div ref={boxRef} className="sel-box" onPointerDown={(e) => startDrag(e, 'move')}>
           {['tl', 'tr', 'bl', 'br'].map((c) => <span key={c} className={`h ${c}`} onPointerDown={(e) => startDrag(e, 'scale')} />)}
           <span className="h rot" onPointerDown={(e) => startDrag(e, 'rotate')} title="Rotate" />
+        </div>
+        <div ref={regionRef} className="region-box" onPointerDown={(e) => startRegionDrag(e, 'move')} title="Drag to move, corners to resize">
+          <span className="region-label">remove</span>
+          {['tl', 'tr', 'bl', 'br'].map((c) => <span key={c} className={`h ${c}`} onPointerDown={(e) => startRegionDrag(e, c === 'tl' ? 'lt' : c === 'tr' ? 'rt' : c === 'bl' ? 'lb' : 'rb')} />)}
         </div>
         {!project.tracks.main.length && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
         {glError && <div className="stage-empty error">{glError}</div>}
