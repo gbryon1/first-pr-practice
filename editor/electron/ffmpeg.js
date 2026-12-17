@@ -335,8 +335,25 @@ async function reverseMedia(info, onProgress) {
   });
 }
 
+let filterCache = null;
+/** Names of the filters this FFmpeg build has (builds differ between Windows, macOS and Linux). */
+async function availableFilters() {
+  if (!filterCache) {
+    const list = await run(FFMPEG, ['-hide_banner', '-filters']).catch(() => '');
+    filterCache = new Set([...list.matchAll(/^\s*[.A-Z|]{3}\s+(\w+)/gm)].map((m) => m[1]));
+  }
+  return filterCache;
+}
+const hasFilter = async (name) => (await availableFilters()).has(name);
+
 async function stabilizeMedia(info, strength = 0.5, onProgress) {
   const out = cacheName(info.path, `stab${Math.round(strength * 10)}`, '.mp4');
+  if (!(await hasFilter('vidstabdetect'))) {
+    // Fallback: FFmpeg's built-in single-pass stabiliser.
+    const r = 16 * Math.round(1 + strength * 3); // deshake needs a multiple of 16, at most 64
+    return cached(out, (tmp) => runFfmpeg(['-i', info.path, '-vf', `deshake=rx=${r}:ry=${r}:edge=mirror`,
+      ...ENC, '-c:a', 'aac', '-b:a', '192k', tmp], { duration: info.duration, onProgress }));
+  }
   return cached(out, async (tmp) => {
     const dir = fs.mkdtempSync(path.join(derivedDir(), 'stab-'));
     try {
@@ -372,6 +389,12 @@ async function processAudio(info, op, onProgress) {
   if (op === 'denoise') af = 'highpass=f=70,afftdn=nf=-28:tn=1,anlmdn=s=4';
   else if (op.startsWith('voice:')) af = VOICES[op.slice(6)];
   if (!af) throw new Error(`Unknown audio effect ${op}`);
+  if (af.includes('rubberband') && !(await hasFilter('rubberband'))) {
+    // Fallback pitch shift without rubberband: resample, then restore the speed.
+    af = af.replace(/rubberband=pitch=([\d.]+)(:formant=\w+)?/, (_, k) =>
+      `asetrate=48000*${k},aresample=48000,atempo=${(1 / Number(k)).toFixed(4)}`);
+  }
+  if (af.includes('afftfilt') && !(await hasFilter('afftfilt'))) af = 'aecho=0.8:0.88:6:0.4,aecho=0.8:0.88:12:0.3,volume=1.4';
   const isAudio = info.type === 'audio';
   const out = cacheName(info.path, op, isAudio ? '.m4a' : '.mp4');
   return cached(out, (tmp) => runFfmpeg(['-i', info.path, ...(isAudio ? ['-vn'] : keepVideo(info.path)),
@@ -391,5 +414,5 @@ async function extractAudio(info) {
 module.exports = {
   FFMPEG, FFPROBE, MEDIA_EXT, setWorkDir, derivedDir, run, runFfmpeg,
   probeMedia, importFile, FrameReader, detectEncoders, videoCodecArgs, startEncoder, renderAudioMix,
-  reverseMedia, stabilizeMedia, processAudio, freezeFrame, extractAudio, cacheName, cached, VOICES, ENC,
+  reverseMedia, stabilizeMedia, processAudio, availableFilters, freezeFrame, extractAudio, cacheName, cached, VOICES, ENC,
 };

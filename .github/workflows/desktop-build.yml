@@ -1,0 +1,65 @@
+name: Build ClipForge desktop app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['editor/**', '.github/workflows/desktop-build.yml']
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            target: --win
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+            target: --mac
+          - name: Linux
+            os: ubuntu-latest
+            target: --linux
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: editor
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Report FFmpeg features on this platform
+        run: node -e "require('./electron/ffmpeg').availableFilters().then(f => console.log(['vidstabdetect','rubberband','afftfilt','afftdn','deshake'].map(n => n + ':' + f.has(n)).join(' ')))"
+
+      - name: Tests
+        if: runner.os == 'Linux'
+        run: npm test
+
+      - name: Build installers
+        run: npx vite build && npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          # The app is not code-signed (that needs paid Apple / Microsoft certificates).
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipForge-${{ runner.os }}
+          path: |
+            editor/release/*.exe
+            editor/release/*.dmg
+            editor/release/*.zip
+            editor/release/*.AppImage
+            editor/release/*.deb
+          if-no-files-found: error
+          retention-days: 30

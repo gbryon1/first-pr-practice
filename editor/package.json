@@ -1,7 +1,7 @@
 {
   "name": "clipforge",
   "productName": "ClipForge",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "A local, offline desktop video editor with CapCut-style transitions, effects, keyframes, captions and AI tools.",
   "main": "electron/main.js",
   "private": true,
@@ -10,7 +10,7 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "test": "node --test test/*.test.js",
-    "dist": "vite build && electron-builder"
+    "dist": "vite build && electron-builder --publish never"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -30,23 +30,109 @@
   },
   "build": {
     "appId": "app.clipforge.editor",
+    "productName": "ClipForge",
+    "copyright": "ClipForge",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
+    "asar": false,
     "files": [
       "dist/**",
       "electron/**",
-      "package.json"
+      "package.json",
+      "!**/*.map",
+      "build/icon.png"
     ],
     "mac": {
-      "target": "dmg"
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "files": [
+        "!node_modules/onnxruntime-web/**",
+        "!node_modules/onnxruntime-node/bin/**/*providers_cuda*",
+        "!node_modules/onnxruntime-node/bin/**/*providers_tensorrt*",
+        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
+        "!node_modules/ffprobe-static/bin/linux/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/win32/**",
+        "!node_modules/ffprobe-static/bin/win32/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/x64/**",
+        "!node_modules/ffprobe-static/bin/darwin/x64/**",
+        "!node_modules/ffprobe-static/bin/darwin/ia32/**"
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "ClipForge records voiceovers from your microphone."
+      }
     },
     "win": {
-      "target": "nsis"
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png",
+      "files": [
+        "!node_modules/onnxruntime-web/**",
+        "!node_modules/onnxruntime-node/bin/**/*providers_cuda*",
+        "!node_modules/onnxruntime-node/bin/**/*providers_tensorrt*",
+        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+        "!node_modules/ffprobe-static/bin/darwin/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
+        "!node_modules/ffprobe-static/bin/linux/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
+        "!node_modules/ffprobe-static/bin/win32/arm64/**",
+        "!node_modules/ffprobe-static/bin/win32/ia32/**"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ClipForge"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.exe"
     },
     "linux": {
-      "target": "AppImage"
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "AudioVideo",
+      "icon": "build/icon.png",
+      "files": [
+        "!node_modules/onnxruntime-web/**",
+        "!node_modules/onnxruntime-node/bin/**/*providers_cuda*",
+        "!node_modules/onnxruntime-node/bin/**/*providers_tensorrt*",
+        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+        "!node_modules/ffprobe-static/bin/darwin/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/win32/**",
+        "!node_modules/ffprobe-static/bin/win32/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/linux/arm64/**",
+        "!node_modules/ffprobe-static/bin/linux/arm64/**",
+        "!node_modules/ffprobe-static/bin/linux/ia32/**"
+      ],
+      "maintainer": "ClipForge",
+      "synopsis": "Local desktop video editor"
     },
-    "asar": false
-  }
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "publish": null
+  },
+  "author": {
+    "name": "ClipForge"
+  },
+  "homepage": "https://github.com/gbryon1/first-pr-practice"
 }
