@@ -168,3 +168,29 @@ test('motion tracking follows a moving object forwards and backwards through a r
   assert.ok(max < 4, `max tracking error ${max.toFixed(2)} px`);
   assert.strictEqual(track.lostFrames, 0);
 });
+
+test('audio mix handles speed curves and auto-ducking volume keys', async () => {
+  const sc = require('../electron/speedcurve');
+  const project = {
+    media: [await media('v', f('clip.mp4')), await media('a', f('music.mp3'))],
+    tracks: {
+      main: [clip({ id: 1, mediaId: 'v', in: 0, out: 4, speedCurve: sc.presetCurve('hero') })],
+      overlay: [],
+      audio: [clip({ id: 2, mediaId: 'a', start: 0, in: 0, out: 6, volumeKeys: [{ t: 0, v: 1 }, { t: 2, v: 1 }, { t: 2.2, v: 0.1 }, { t: 4, v: 0.1 }, { t: 4.2, v: 1 }] })],
+      text: [],
+    },
+  };
+  const total = sc.clipDuration(project.tracks.main[0]);
+  const g = buildAudioGraph(project, 0, total);
+  const pcm = execFileSync(ff.FFMPEG, ['-v', 'error', ...g.inputs.flat(), '-filter_complex', g.filter, '-map', '[aout]', '-ac', '1', '-ar', '8000', '-f', 'f32le', '-']);
+  const a = new Float32Array(pcm.buffer, pcm.byteOffset, pcm.length / 4);
+  assert.ok(Math.abs(a.length / 8000 - total) < 0.05, `length ${a.length / 8000} vs ${total}`);
+  // The music (alone in the second half of the mix, after the 440 Hz clip's audio) is quieter while ducked.
+  const peak = (t0, t1) => { let m = 0; for (let i = Math.round(t0 * 8000); i < Math.round(t1 * 8000); i++) m = Math.max(m, Math.abs(a[i])); return m; };
+  const clipOnly = buildAudioGraph({ ...project, tracks: { ...project.tracks, audio: [] } }, 0, total);
+  const p2 = execFileSync(ff.FFMPEG, ['-v', 'error', ...clipOnly.inputs.flat(), '-filter_complex', clipOnly.filter, '-map', '[aout]', '-ac', '1', '-ar', '8000', '-f', 'f32le', '-']);
+  const b = new Float32Array(p2.buffer, p2.byteOffset, p2.length / 4);
+  const diffPeak = (t0, t1) => { let m = 0; for (let i = Math.round(t0 * 8000); i < Math.round(t1 * 8000); i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+  assert.ok(diffPeak(2.5, 3.8) < diffPeak(0.5, 1.8) * 0.25, `ducked ${diffPeak(2.5, 3.8)} vs normal ${diffPeak(0.5, 1.8)}`);
+  assert.ok(peak(0, total) > 0);
+});

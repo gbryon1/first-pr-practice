@@ -1,5 +1,5 @@
 // Builds the list of layers visible at a given time. Pure: used by both preview and export.
-import { layoutMain, clipDuration, fadeAlpha, DEFAULT_ADJUST } from './project.js';
+import { layoutMain, clipDuration, fadeAlpha, DEFAULT_ADJUST, srcTimeAt, rateAt } from './project.js';
 import { transformAt, animModifiers, evalKeyframes } from './animate.js';
 import { placement, uvToFrame } from './geometry.js';
 import { trackAt, followPoint } from './track.js';
@@ -11,7 +11,7 @@ export function maskAt(clip, lt) {
   if (!clip.mask || clip.mask.type === 'none') return clip.mask;
   const m = { ...clip.mask };
   for (const k of MASK_KEYS) m[k] = evalKeyframes(clip.maskKeyframes?.[k], lt, m[k]);
-  const p = m.follow && m.followRef && clip.track ? trackAt(clip.track, clip.in + lt * (clip.speed || 1)) : null;
+  const p = m.follow && m.followRef && clip.track ? trackAt(clip.track, srcTimeAt(clip, lt)) : null;
   if (p) {
     const c = followPoint({ x: m.x, y: m.y }, m.followRef, p, m.followScale !== false);
     m.x = c.x;
@@ -27,7 +27,7 @@ export function maskAt(clip, lt) {
 export function removalsAt(clip, lt) {
   const list = clip.removals || [];
   if (!clip.track || !list.some((r) => r.follow)) return list;
-  const p = trackAt(clip.track, clip.in + lt * (clip.speed || 1));
+  const p = trackAt(clip.track, srcTimeAt(clip, lt));
   return list.map((r) => {
     if (!r.follow || !r.followRef || !p) return r;
     const c = followPoint({ x: r.x + r.w / 2, y: r.y + r.h / 2 }, r.followRef, p, true);
@@ -48,7 +48,8 @@ function visualLayer(clip, media, lt, dur, isMain) {
     media,
     lt,
     dur,
-    srcTime: clip.in + lt * (clip.speed || 1),
+    srcTime: srcTimeAt(clip, lt),
+    rate: rateAt(clip, lt),
     x: tf.x + m.dx,
     y: tf.y + m.dy,
     scale: tf.scale * m.scale,
@@ -65,7 +66,16 @@ function visualLayer(clip, media, lt, dur, isMain) {
     fit: clip.fit || 'contain',
     matteMediaId: clip.matteMediaId || null,
     removals: removalsAt(clip, lt),
+    color: { curves: clip.curves, hsl: clip.hsl, retouch: clip.retouch, lut: null },
   };
+}
+
+/** Attaches the project's LUT data to a layer whose clip uses one. */
+function withLut(project, layer) {
+  const ref = layer.clip.lut;
+  const l = ref && project.luts && project.luts[ref.id];
+  if (l) layer.color = { ...layer.color, lut: { id: ref.id, size: l.size, data: l.data, amount: ref.amount ?? 1 } };
+  return layer;
 }
 
 /** Finds a main or overlay clip and its timeline start. */
@@ -86,7 +96,7 @@ export function trackedPoint(project, id, t, layout = layoutMain(project)) {
   const media = project.media.find((m) => m.id === f.clip.mediaId);
   if (!media) return null;
   const lt = Math.max(0, Math.min(f.dur - 1e-3, t - f.start));
-  const p = trackAt(f.clip.track, f.clip.in + lt * (f.clip.speed || 1));
+  const p = trackAt(f.clip.track, srcTimeAt(f.clip, lt));
   if (!p) return null;
   const L = visualLayer(f.clip, media, lt, f.dur, f.isMain);
   const { width: W, height: H } = project.settings;
@@ -122,7 +132,7 @@ export function buildScene(project, t) {
   const active = layout.filter((l) => tm >= l.start && tm < l.end);
   for (const l of active) {
     const m = media.get(l.clip.mediaId);
-    if (m) main.push(visualLayer(l.clip, m, tm - l.start, l.end - l.start, true));
+    if (m) main.push(withLut(project, visualLayer(l.clip, m, tm - l.start, l.end - l.start, true)));
   }
   if (main.length === 2) {
     const a = active[0];
@@ -139,7 +149,7 @@ export function buildScene(project, t) {
     .sort((a, b) => (a.row ?? 0) - (b.row ?? 0));
   for (const c of overlays) {
     const m = media.get(c.mediaId);
-    if (m && m.type !== 'audio') layers.push(applyFollow(project, layout, visualLayer(c, m, t - c.start, clipDuration(c), false), t));
+    if (m && m.type !== 'audio') layers.push(withLut(project, applyFollow(project, layout, visualLayer(c, m, t - c.start, clipDuration(c), false), t)));
   }
 
   const texts = project.tracks.text

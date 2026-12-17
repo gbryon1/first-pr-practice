@@ -2,7 +2,18 @@
 // PreviewSources plays real <video>/<audio> elements in sync with the playhead.
 // ExportSources serves exact decoded frames fetched from FFmpeg in the main process.
 import { TextCache } from './draw.js';
-import { clipDuration, fadeAlpha } from './project.js';
+import { clipDuration, fadeAlpha, srcTimeAt, rateAt, hasCurve } from './project.js';
+
+/** Automated volume (auto-ducking) at clip-local time lt. */
+export function duckAt(c, lt) {
+  const k = c.volumeKeys;
+  if (!k || !k.length) return 1;
+  if (lt <= k[0].t) return k[0].v;
+  for (let i = 0; i < k.length - 1; i++) {
+    if (lt <= k[i + 1].t) return k[i].v + ((k[i + 1].v - k[i].v) * (lt - k[i].t)) / Math.max(1e-6, k[i + 1].t - k[i].t);
+  }
+  return k[k.length - 1].v;
+}
 
 const ZOOMY = new Set(['zoomIn', 'zoomOut', 'pulse', 'swing', 'shake', 'fisheye', 'kaleido', 'split4', 'split9']);
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
@@ -116,14 +127,14 @@ export class PreviewSources {
       const key = `vid:${l.id}`;
       const el = this.el(key, l.media);
       active.add(key);
-      const vol = l.media.hasAudio ? (l.clip.volume ?? 1) * fadeAlpha(l.lt, l.dur, l.clip.fadeIn, l.clip.fadeOut) * v : 0;
-      PreviewSources.sync(el, l.srcTime, l.clip.speed || 1, playing, vol * gain);
+      const vol = l.media.hasAudio ? (l.clip.volume ?? 1) * fadeAlpha(l.lt, l.dur, l.clip.fadeIn, l.clip.fadeOut) * duckAt(l.clip, l.lt) * v : 0;
+      PreviewSources.sync(el, l.srcTime, l.rate || 1, playing, vol * gain);
       if (l.matteMediaId) {
         const m = this.media.get(l.matteMediaId);
         if (m) {
           const mk = `matte:${l.id}`;
           active.add(mk);
-          PreviewSources.sync(this.el(mk, m, 'video', true), l.srcTime, l.clip.speed || 1, playing, 0);
+          PreviewSources.sync(this.el(mk, m, 'video', true), l.srcTime, l.rate || 1, playing, 0);
         }
       }
     }
@@ -135,7 +146,7 @@ export class PreviewSources {
       const key = `aud:${c.id}`;
       active.add(key);
       const lt = t - c.start;
-      PreviewSources.sync(this.el(key, m, 'audio'), c.in + lt * c.speed, c.speed, playing, c.volume * fadeAlpha(lt, dur, c.fadeIn, c.fadeOut) * gain);
+      PreviewSources.sync(this.el(key, m, 'audio'), srcTimeAt(c, lt), rateAt(c, lt), playing, c.volume * fadeAlpha(lt, dur, c.fadeIn, c.fadeOut) * duckAt(c, lt) * gain);
     }
     const now = performance.now();
     for (const [key, e] of this.els) {
@@ -160,8 +171,7 @@ export class PreviewSources {
       const el = this.el(key, l.media);
       if (!el.paused) el.pause();
       // Seek once, to the frame the clip will show when it first appears (not a moving target).
-      const sp = l.clip.speed || 1;
-      const target = l.srcTime - Math.min(l.lt, lookahead) * sp;
+      const target = srcTimeAt(l.clip, Math.max(0, l.lt - lookahead));
       if (!el.seeking && Math.abs(el.currentTime - target) > 0.04) el.currentTime = target;
       else if (!el.seeking && el.readyState >= 2 && el.videoWidth) ready.push({ key, el });
     }
@@ -201,8 +211,13 @@ export class ExportSources {
     for (const l of [...scene.main, ...scene.layers]) {
       if (l.kind !== 'video') continue;
       const size = decodeSize(l.clip, l.media, this.W, this.H);
-      const base = { in: l.clip.in, out: l.clip.out, speed: l.clip.speed || 1, fps, k: Math.max(0, Math.round(l.lt * fps)) };
-      reqs.push({ layer: l.id, kind: 'frame', ...base, ...size, path: l.media.path, key: `${l.id}|${l.media.path}|${l.clip.in}|${l.clip.out}|${l.clip.speed}` });
+      // Constant speed: decode at the timeline rate, frame k = local time k / fps. With a speed curve: decode the
+      // source at its own rate and pick the frame for this exact source time (always moving forwards).
+      const curve = hasCurve(l.clip);
+      const dfps = curve ? Math.min(60, Math.max(1, Math.round(l.media.fps || 30))) : fps;
+      const k = curve ? Math.max(0, Math.round((l.srcTime - l.clip.in) * dfps)) : Math.max(0, Math.round(l.lt * fps));
+      const base = { in: l.clip.in, out: l.clip.out, speed: curve ? 1 : l.clip.speed || 1, fps: dfps, k };
+      reqs.push({ layer: l.id, kind: 'frame', ...base, ...size, path: l.media.path, key: `${l.id}|${l.media.path}|${l.clip.in}|${l.clip.out}|${curve ? 'curve' : l.clip.speed}` });
       const mm = l.matteMediaId && this.media.get(l.matteMediaId);
       if (mm) reqs.push({ layer: l.id, kind: 'matte', ...base, ...size, path: mm.path, gray: true, key: `m|${l.id}|${mm.path}|${l.clip.in}|${l.clip.out}` });
     }

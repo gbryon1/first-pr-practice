@@ -253,3 +253,20 @@ button.on { color: #fbbf24; }
 .clip .clip-label em.trk { color: #22d3ee; }
 .small-modal { width: 380px; }
 .web-note { background: rgba(251,191,36,.1); border: 1px solid rgba(251,191,36,.35); border-radius: 6px; padding: 8px 10px; color: #fcd34d; }
+
+.speed-curve { margin-top: 8px; }
+.curve-box { width: 100%; height: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; margin-top: 6px; touch-action: none; }
+.curve-box .grid { stroke: #232836; stroke-width: 1; }
+.curve-box .grid.one { stroke: #3a4152; stroke-dasharray: 3 3; }
+.curve-box .grid-label { fill: #6b7385; font-size: 8px; }
+.curve-box .curve { fill: none; stroke: var(--accent); stroke-width: 2; }
+.curve-pt { fill: #fff; stroke: var(--accent); stroke-width: 2; cursor: grab; }
+
+.curve-box.square { aspect-ratio: 1; max-width: 240px; display: block; margin: 8px auto 0; }
+.hsl-swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin: 4px 0 8px; }
+.hsl-swatches button { height: 22px; padding: 0; border: 2px solid transparent; border-radius: 50%; }
+.hsl-swatches button.active { border-color: #fff; }
+
+.beat { position: absolute; top: 0; height: 7px; width: 2px; margin-left: -1px; background: #fbbf24; pointer-events: none; z-index: 2; }
+.duck-line { position: absolute; left: 0; right: 0; bottom: 2px; width: 100%; height: 20px; pointer-events: none; overflow: visible; }
+.duck-line polyline { fill: none; stroke: #fbbf24; stroke-width: 1.5; vector-effect: non-scaling-stroke; }

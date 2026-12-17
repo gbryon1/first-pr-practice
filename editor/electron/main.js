@@ -130,6 +130,7 @@ ipcMain.handle('tool:run', async (e, { op, media, params = {}, taskId }) => {
   let out;
   if (op === 'reverse') out = await ff.reverseMedia(media, onProgress);
   else if (op === 'stabilize') out = await ff.stabilizeMedia(media, params.strength ?? 0.5, onProgress);
+  else if (op === 'smoothSlow') out = await ff.smoothSlow(media, onProgress);
   else if (op === 'denoise' || op.startsWith('voice:')) out = await ff.processAudio(media, op, onProgress);
   else if (op === 'freeze') out = await ff.freezeFrame(media.path, params.time || 0);
   else if (op === 'extractAudio') out = await ff.extractAudio(media);
@@ -144,6 +145,21 @@ ipcMain.handle('captions:transcribe', async (e, { project, total, model, languag
     progressTo(e.sender, taskId)));
 
 ipcMain.handle('encoders:list', () => ff.detectEncoders());
+
+// Small grey frames of part of a video, for auto reframe: one Uint8Array of w*h bytes per frame, back to back.
+ipcMain.handle('video:grey', async (_e, { path: file, start = 0, end, fps = 4, width = 160, height = 90 }) => {
+  const buf = await ff.run(ff.FFMPEG, ['-v', 'error', '-ss', String(start), '-i', file, '-t', String(Math.max(0.05, end - start)),
+    '-an', '-vf', `fps=${fps},scale=${width}:${height}:flags=area,format=gray`, '-f', 'rawvideo', 'pipe:1'], { encoding: null });
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+});
+
+// Mono float PCM of part of a file, for the smart audio tools (pauses, beats, ducking).
+ipcMain.handle('audio:pcm', async (_e, { path: file, start = 0, end, rate = 8000 }) => {
+  const args = ['-v', 'error', '-ss', String(start), '-i', file];
+  if (end) args.push('-t', String(Math.max(0.01, end - start)));
+  const buf = await ff.run(ff.FFMPEG, [...args, '-vn', '-ac', '1', '-ar', String(rate), '-f', 'f32le', 'pipe:1'], { encoding: null });
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+});
 
 let tracking = null;
 ipcMain.handle('track:run', async (e, { media, tin, tout, t0, box, taskId }) => {

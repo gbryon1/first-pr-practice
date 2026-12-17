@@ -3,6 +3,7 @@
 import { QUAD_VS, FULL_VS, LAYER_FS, EFFECT_FS, TRANSITION_FS, COMPOSITE_FS, COPY_FS, YUV_FS } from './shaders.js';
 import { effectIndex, transitionIndex, maskIndex } from '../catalog.js';
 import { placement } from '../geometry.js';
+import { curvesActive, curveTable, hslActive, decodeLut } from '../color.js';
 
 const BLEND = { normal: 0, screen: 1, multiply: 2, overlay: 3, lighten: 4, darken: 5, add: 6, difference: 7, softlight: 8 };
 
@@ -40,6 +41,11 @@ export class Compositor {
     this.blank = this.makeTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.blank);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+    this.blank3d = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, this.blank3d);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    this.curveTex = new Map();
+    this.lutTex = new Map();
   }
 
   // ------------------------------------------------------------------ GL plumbing
@@ -147,6 +153,40 @@ export class Compositor {
     return t;
   }
 
+  curveTexture(curves) {
+    const key = JSON.stringify(curves);
+    let t = this.curveTex.get(key);
+    if (!t) {
+      const gl = this.gl;
+      t = this.makeTexture();
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, curveTable(curves));
+      if (this.curveTex.size > 64) { for (const v of this.curveTex.values()) gl.deleteTexture(v); this.curveTex.clear(); }
+      this.curveTex.set(key, t);
+    }
+    return t;
+  }
+
+  lutTexture(lut) {
+    let t = this.lutTex.get(lut.id);
+    if (!t) {
+      const gl = this.gl;
+      t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_3D, t);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, w, gl.CLAMP_TO_EDGE);
+      // 3D uploads from typed arrays are refused while either of these is on (left on by video uploads).
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, lut.size, lut.size, lut.size, 0, gl.RGB, gl.UNSIGNED_BYTE, decodeLut(lut.data));
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      this.lutTex.set(lut.id, t);
+    }
+    return t;
+  }
+
   cached(key) {
     const t = this.textures.get(key);
     if (!t || !t.w) return null;
@@ -218,6 +258,30 @@ export class Compositor {
         this.set1i('u_polyN', pts.length);
       }
     }
+    // Pro colour
+    const col = opts.plain ? {} : layer.color || {};
+    const curves = curvesActive(col.curves) ? col.curves : null;
+    this.set1i('u_hasCurve', curves ? 1 : 0);
+    this.bindTex(2, curves ? this.curveTexture(curves) : this.blank);
+    this.set1i('u_curve', 2);
+    const hsl = hslActive(col.hsl) ? col.hsl : null;
+    this.set1i('u_hasHsl', hsl ? 1 : 0);
+    if (hsl) {
+      const arr = new Float32Array(24);
+      hsl.forEach((b, i) => { if (b) arr.set(b.slice(0, 3), i * 3); });
+      gl.uniform3fv(this.u('u_hsl[0]'), arr);
+    }
+    const lut = col.lut && col.lut.data ? col.lut : null;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_3D, lut ? this.lutTexture(lut) : this.blank3d);
+    this.set1i('u_lut', 3);
+    this.set1i('u_hasLut', lut ? 1 : 0);
+    this.set1f('u_lutSize', lut ? lut.size : 2);
+    this.set1f('u_lutAmt', lut ? lut.amount ?? 1 : 0);
+    const rt = col.retouch || {};
+    this.set1f('u_rSmooth', rt.smooth || 0);
+    this.set1f('u_rBright', rt.brighten || 0);
+    this.set1f('u_rEven', rt.even || 0);
     const rm = (layer.removals || []).filter((r) => r.enabled !== false).slice(0, 4);
     this.set1i('u_rmCount', rm.length);
     if (rm.length) {

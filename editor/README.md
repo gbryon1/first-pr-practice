@@ -31,6 +31,15 @@ Built from scratch with Electron, React, WebGL2 and FFmpeg.
 - **Background removal** for people (MODNet) or any subject (RMBG-1.4): produces a cut-out you can place over any background.
 - The first use downloads the model once (40–250 MB) into the app's data folder; afterwards it works offline.
 
+**Pro tools**
+- **Speed curves** (speed ramping): Montage, Hero, Bullet, Jump Cut, Flash In, Flash Out or a custom curve you draw; picture and sound follow the curve. **Smooth slow motion** generates in-between frames (desktop).
+- **Colour grading**: RGB curves, HSL per colour range, **LUT import** (.cube), and **Retouch** (smooth, brighten and even out skin).
+- **Remove pauses**: finds the silences in a talking clip or voiceover and cuts them out.
+- **Beat detection** with beat markers on the music, and **snap cuts to the beat**.
+- **Auto-ducking**: the music dips automatically wherever someone speaks.
+- **Auto reframe**: turns a landscape video into vertical, square or 4:5, keeping the subject in frame (follows a motion track when there is one).
+- **Keyframe easing**: linear, smooth, ease in, ease out, bounce, elastic, overshoot, hold.
+
 **Motion tracking**: draw a box around a moving object (Tracking tab), press Track, and ClipForge follows it forwards and backwards through the clip (template matching with scale estimation; hidden frames are detected and held). Then make things stick to it: one-click **blur** or **pixelate** that follows a face or licence plate, a **sticker** that covers it, a **label** above it, the clip's **mask**, any **remove area**, or any text, sticker or overlay ("Follow a tracked object", optionally growing and shrinking with it).
 
 **Masks**: linear, mirror, circle, rectangle, heart, star and a **pen tool** (click up to 24 points in the preview, drag to adjust, double-click to delete). Move, resize and rotate masks directly in the preview, animate them with keyframes, feather and invert them, and make them follow a tracked object.

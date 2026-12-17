@@ -1,3 +1,5 @@
+import sc from '../../../electron/speedcurve.js';
+
 // Project data model (v2) and pure helpers.
 //
 // project = {
@@ -125,7 +127,10 @@ function normalizeVisual(c) {
   return c;
 }
 
-export const clipDuration = (c) => (c.out - c.in) / (c.speed || 1);
+export const { srcTimeAt, rateAt, hasCurve, sliceCurve, presetCurve, PRESETS: SPEED_PRESETS } = sc;
+export const clipDuration = (c) => sc.clipDuration(c);
+/** Average speed of a clip (source seconds per timeline second). */
+export const avgSpeed = (c) => (c.out - c.in) / Math.max(1e-6, sc.clipDuration(c));
 
 /** Longest transition allowed between main clips i and i+1. */
 export function maxTransition(main, i) {
@@ -266,7 +271,13 @@ export function splitAt(project, id, t) {
     b.duration = dur - local;
     clip.duration = local;
   } else {
-    const cut = clip.in + local * clip.speed;
+    const cut = srcTimeAt(clip, local);
+    if (hasCurve(clip)) {
+      const L = clip.out - clip.in;
+      const uc = (cut - clip.in) / L;
+      b.speedCurve = sliceCurve(clip.speedCurve, uc, 1);
+      clip.speedCurve = sliceCurve(clip.speedCurve, 0, uc);
+    }
     b.in = cut;
     b.fadeIn = 0;
     clip.out = cut;

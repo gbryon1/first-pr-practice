@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { layoutMain, clipDuration, fmtTime, rowCount, freeDuration } from '../lib/project.js';
+import { layoutMain, clipDuration, fmtTime, rowCount, freeDuration, avgSpeed } from '../lib/project.js';
 import { keyframeTimes } from '../lib/animate.js';
 import { TRANSITIONS } from '../lib/catalog.js';
 
@@ -144,9 +144,10 @@ export default function Timeline({
       const dt = dx / pps;
       update((p) => {
         const c = p.tracks.main[index];
-        const min = 0.1 * c.speed;
-        if (side === 'l') c.in = Math.max(0, Math.min(orig.out - min, orig.in + dt * c.speed));
-        else c.out = Math.min(max, Math.max(orig.in + min, orig.out + dt * c.speed));
+        const sp = avgSpeed(orig);
+        const min = 0.1 * sp;
+        if (side === 'l') c.in = Math.max(0, Math.min(orig.out - min, orig.in + dt * sp));
+        else c.out = Math.min(max, Math.max(orig.in + min, orig.out + dt * sp));
       }, { live: true });
     }, () => commit());
   };
@@ -231,7 +232,7 @@ export default function Timeline({
   for (let t = 0; t * pps < width; t += step) ticks.push(t);
 
   const visualBg = (m, c) => {
-    const sp = c.speed || 1;
+    const sp = avgSpeed(c);
     if (m.type === 'video' && m.strip) {
       return { backgroundImage: `url(${m.strip})`, backgroundSize: `${(m.duration / sp) * pps}px 100%`, backgroundPositionX: `${-(c.in / sp) * pps}px` };
     }
@@ -267,13 +268,15 @@ export default function Timeline({
         data-clip={c.id}
       >
         {track === 'overlay' && <div className="strip" style={visualBg(m, c)} />}
-        {track === 'audio' && m.wave && <div className="wave full" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / c.speed) * pps}px 100%`, backgroundPositionX: `${-(c.in / c.speed) * pps}px` }} />}
+        {track === 'audio' && m.wave && <div className="wave full" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / avgSpeed(c)) * pps}px 100%`, backgroundPositionX: `${-(c.in / avgSpeed(c)) * pps}px` }} />}
         <div className="handle l" onPointerDown={(e) => freeDown(e, track, c, 'l')} />
         <span className="clip-label">
           {track === 'text' ? `${c.kind === 'sticker' ? '' : 'T '}${String(c.text).split('\n')[0]}` : track === 'audio' ? `♪ ${m.name}` : m.name}
           {track !== 'audio' && badges(c)}
         </span>
         {diamonds(c)}
+        {c.beats && c.beats.map((b, i) => <span key={`b${i}`} className="beat" style={{ left: ((b - c.in) / (c.speed || 1)) * pps }} />)}
+        {c.volumeKeys && <svg className="duck-line" viewBox={`0 0 ${Math.max(1, w)} 20`} preserveAspectRatio="none"><polyline points={c.volumeKeys.map((k) => `${k.t * pps},${20 - k.v * 18}`).join(' ')} /></svg>}
         <div className="handle r" onPointerDown={(e) => freeDown(e, track, c, 'r')} />
       </div>
     );
@@ -344,7 +347,7 @@ export default function Timeline({
                   >
                     <div className="strip" style={visualBg(m, l.clip)} />
                     {m.wave && m.type === 'video' && l.clip.volume > 0 && (
-                      <div className="wave" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / l.clip.speed) * pps}px 100%`, backgroundPositionX: `${-(l.clip.in / l.clip.speed) * pps}px` }} />
+                      <div className="wave" style={{ backgroundImage: `url(${m.wave})`, backgroundSize: `${(m.duration / avgSpeed(l.clip)) * pps}px 100%`, backgroundPositionX: `${-(l.clip.in / avgSpeed(l.clip)) * pps}px` }} />
                     )}
                     {l.transitionIn > 0 && <div className="tr-overlap" style={{ width: l.transitionIn * pps }} />}
                     <div className="handle l" onPointerDown={(e) => trimMain(e, l, i, 'l')} />

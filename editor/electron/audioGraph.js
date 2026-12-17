@@ -8,7 +8,9 @@ const fmt = (n) => {
   return Object.is(v, -0) ? '0' : String(v);
 };
 
-const clipDuration = (c) => (c.out - c.in) / (c.speed || 1);
+const sc = require('./speedcurve');
+
+const { clipDuration } = sc;
 
 function atempoChain(speed) {
   const parts = [];
@@ -63,6 +65,19 @@ function audioSources(project) {
   }).map((c) => ({ ...c, path: media.get(c.mediaId).path }));
 }
 
+/** FFmpeg expression for a piecewise-linear gain through keys [{ t, v }] (held at the ends). */
+function volumeExpr(keys) {
+  const k = [...keys].sort((a, b) => a.t - b.t);
+  let e = fmt(k[k.length - 1].v);
+  for (let j = k.length - 2; j >= 0; j--) {
+    const a = k[j];
+    const b = k[j + 1];
+    const seg = `${fmt(a.v)}+(${fmt(b.v - a.v)})*(t-${fmt(a.t)})/${fmt(Math.max(1e-3, b.t - a.t))}`;
+    e = `if(lt(t,${fmt(b.t)}),${seg},${e})`;
+  }
+  return `if(lt(t,${fmt(k[0].t)}),${fmt(k[0].v)},${e})`;
+}
+
 /**
  * @param {object} project
  * @param {number} inputOffset index of the first audio input (inputs before it belong to the caller)
@@ -80,19 +95,39 @@ function buildAudioGraph(project, inputOffset = 0, total = totalDuration(project
     const idx = inputOffset + inputs.length;
     inputs.push(['-i', c.path]);
     const ms = Math.round(c.start * 1000);
-    const af = [
-      `atrim=start=${fmt(c.in)}:end=${fmt(c.out)}`, 'asetpts=PTS-STARTPTS',
-      ...atempoChain(c.speed || 1),
-      `atrim=duration=${fmt(dur)}`,
-      `volume=${fmt(c.volume ?? 1)}`,
-    ];
+    let src = `[${idx}:a]`;
+    let af;
+    if (sc.hasCurve(c)) {
+      // Speed ramp: mix the clip as short parts, each at the speed that part of the curve plays at.
+      const parts = sc.segments(c, 24).filter((g) => g.t0 < dur);
+      const split = parts.map((_, j) => `[c${i}_${j}]`).join('');
+      filters.push(`[${idx}:a]asplit=${parts.length}${split}`);
+      parts.forEach((g, j) => {
+        const len = Math.min(g.t1, dur) - g.t0;
+        const tempo = Math.max(0.05, (g.s1 - g.s0) / Math.max(1e-6, g.t1 - g.t0));
+        filters.push(`[c${i}_${j}]atrim=start=${fmt(g.s0)}:end=${fmt(g.s1)},asetpts=PTS-STARTPTS,${atempoChain(tempo).join(',') || 'anull'},${AUDIO_FMT},apad,atrim=duration=${fmt(len)}[p${i}_${j}]`);
+      });
+      filters.push(`${parts.map((_, j) => `[p${i}_${j}]`).join('')}concat=n=${parts.length}:v=0:a=1[r${i}]`);
+      src = `[r${i}]`;
+      af = [`atrim=duration=${fmt(dur)}`, `volume=${fmt(c.volume ?? 1)}`];
+    } else {
+      af = [
+        `atrim=start=${fmt(c.in)}:end=${fmt(c.out)}`, 'asetpts=PTS-STARTPTS',
+        ...atempoChain(c.speed || 1),
+        `atrim=duration=${fmt(dur)}`,
+        `volume=${fmt(c.volume ?? 1)}`,
+      ];
+    }
+    // Volume automation (auto-ducking): piecewise-linear gain over the clip's own time.
+    const vk = (c.volumeKeys || []).filter((k) => k.t <= dur + 1e-6);
+    if (vk.length) af.push(`volume='${volumeExpr(vk)}':eval=frame`);
     if (c.fadeIn > 0) af.push(`afade=t=in:st=0:d=${fmt(Math.min(c.fadeIn, dur))}`);
     if (c.fadeOut > 0) {
       const d = Math.min(c.fadeOut, dur);
       af.push(`afade=t=out:st=${fmt(Math.max(0, dur - d))}:d=${fmt(d)}`);
     }
     af.push(AUDIO_FMT, `adelay=${ms}|${ms}`);
-    filters.push(`[${idx}:a]${af.join(',')}[s${i}]`);
+    filters.push(`${src}${af.join(',')}[s${i}]`);
     labels.push(`[s${i}]`);
   });
   // A silent bed guarantees the output always lasts `total` seconds.
@@ -101,4 +136,4 @@ function buildAudioGraph(project, inputOffset = 0, total = totalDuration(project
   return { inputs, filter: filters.join(';'), label: 'aout', total };
 }
 
-module.exports = { buildAudioGraph, atempoChain, layoutMain, totalDuration, clipDuration, audioSources };
+module.exports = { volumeExpr, buildAudioGraph, atempoChain, layoutMain, totalDuration, clipDuration, audioSources };

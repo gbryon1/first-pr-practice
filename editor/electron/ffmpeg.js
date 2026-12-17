@@ -401,6 +401,14 @@ async function processAudio(info, op, onProgress) {
     '-af', af, '-c:a', 'aac', '-b:a', '192k', '-t', String(info.duration), tmp], { duration: info.duration, onProgress }));
 }
 
+/** Motion-interpolated copy with 4x the frames, so slowed-down clips play smoothly. */
+async function smoothSlow(info, onProgress) {
+  const fps = Math.min(120, Math.round((info.fps || 30) * 4));
+  const out = cacheName(info.path, `smooth${fps}`, '.mp4');
+  return cached(out, (tmp) => runFfmpeg(['-i', info.path, '-vf', `minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`,
+    ...ENC, '-c:a', 'aac', '-b:a', '192k', tmp], { duration: info.duration, onProgress }));
+}
+
 async function freezeFrame(file, t) {
   const out = cacheName(file, `still-${Math.round(t * 1000)}`, '.png');
   return cached(out, (tmp) => runFfmpeg(['-ss', String(t), '-i', file, '-frames:v', '1', '-update', '1', tmp]));
@@ -414,7 +422,7 @@ async function extractAudio(info) {
 module.exports = {
   FFMPEG, FFPROBE, MEDIA_EXT, setWorkDir, derivedDir, run, runFfmpeg,
   probeMedia, importFile, FrameReader, detectEncoders, videoCodecArgs, startEncoder, renderAudioMix,
-  reverseMedia, stabilizeMedia, processAudio, availableFilters, freezeFrame, extractAudio, cacheName, cached, VOICES, ENC,
+  reverseMedia, stabilizeMedia, processAudio, availableFilters, smoothSlow, freezeFrame, extractAudio, cacheName, cached, VOICES, ENC,
 };
 
 // ------------------------------------------------------------------ motion tracking

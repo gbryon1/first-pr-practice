@@ -5,6 +5,27 @@ import { ANIMATABLE, DEFAULT_TRANSFORM } from './project.js';
 const EPS = 1 / 120;
 const smooth = (p) => p * p * (3 - 2 * p);
 
+/** How a keyframe moves on to the next one. */
+export const EASINGS = {
+  linear: { name: 'Linear', f: (p) => p },
+  ease: { name: 'Smooth', f: smooth },
+  in: { name: 'Ease in', f: (p) => p * p * p },
+  out: { name: 'Ease out', f: (p) => 1 - (1 - p) ** 3 },
+  bounce: {
+    name: 'Bounce',
+    f: (p) => {
+      const n = 7.5625; const d = 2.75;
+      if (p < 1 / d) return n * p * p;
+      if (p < 2 / d) return n * (p -= 1.5 / d) * p + 0.75;
+      if (p < 2.5 / d) return n * (p -= 2.25 / d) * p + 0.9375;
+      return n * (p -= 2.625 / d) * p + 0.984375;
+    },
+  },
+  elastic: { name: 'Elastic', f: (p) => (p === 0 || p === 1 ? p : 2 ** (-10 * p) * Math.sin((p * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1) },
+  overshoot: { name: 'Overshoot', f: (p) => { const c = 1.70158; return 1 + (c + 1) * (p - 1) ** 3 + c * (p - 1) ** 2; } },
+  hold: { name: 'Hold', f: () => 0 },
+};
+
 export function evalKeyframes(list, t, fallback) {
   if (!list || !list.length) return fallback;
   if (t <= list[0].t) return list[0].v;
@@ -15,7 +36,7 @@ export function evalKeyframes(list, t, fallback) {
     const b = list[i + 1];
     if (t >= a.t && t <= b.t) {
       let p = (t - a.t) / Math.max(1e-6, b.t - a.t);
-      if (a.ease !== 'linear') p = smooth(p);
+      p = (EASINGS[a.ease] || EASINGS.ease).f(p);
       return a.v + (b.v - a.v) * p;
     }
   }
@@ -129,4 +150,12 @@ export function animModifiers(anim, t, dur) {
   }
   if (anim.loop) loop(anim.loop.type, t, anim.loop.duration || 1, m);
   return m;
+}
+
+/** Sets the easing of every keyframe of `keyframes` at time t. Mutates. */
+export function setEaseAt(keyframes, t, ease) {
+  for (const list of Object.values(keyframes || {})) {
+    const i = keyframeAt(list, t);
+    if (i >= 0) list[i] = { ...list[i], ease };
+  }
 }

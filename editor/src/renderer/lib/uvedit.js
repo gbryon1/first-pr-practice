@@ -1,7 +1,7 @@
 // On-canvas editing of boxes that live in a clip's own coordinates (0..1 across the clip):
 // the tracking box, removal areas and the mask. Boxes are shown where they are *now* (after keyframes
 // and motion tracking) and edits are converted back into the stored values.
-import { findClip, clipStart, freeDuration } from './project.js';
+import { findClip, clipStart, freeDuration, srcTimeAt } from './project.js';
 import { maskAt, removalsAt } from './scene.js';
 import { trackAt } from './track.js';
 import { evalKeyframes } from './animate.js';
@@ -24,7 +24,7 @@ export function editTarget(project, ue, t) {
   if (!f) return null;
   const c = f.clip;
   const lt = localTime(project, c, t);
-  const p = c.track ? trackAt(c.track, c.in + lt * (c.speed || 1)) : null;
+  const p = c.track ? trackAt(c.track, srcTimeAt(c, lt)) : null;
   const inverse = (ref) => {
     const k = ref && p ? p.s / (ref.s || 1) : 1;
     return (r) => ({

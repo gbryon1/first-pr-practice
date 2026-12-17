@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
-import { DEFAULT_ADJUST, FONTS, FILTER_PRESETS, BLEND_MODES, clipDuration, fmtTime, clipStart, freeDuration } from '../lib/project.js';
-import { transformAt, keyframeAt, ANIM_IN, ANIM_OUT, ANIM_LOOP } from '../lib/animate.js';
+import { DEFAULT_ADJUST, FONTS, FILTER_PRESETS, BLEND_MODES, clipDuration, fmtTime, clipStart, freeDuration, srcTimeAt } from '../lib/project.js';
+import { transformAt, keyframeAt, ANIM_IN, ANIM_OUT, ANIM_LOOP, EASINGS, setEaseAt } from '../lib/animate.js';
 import { EFFECTS, MASKS } from '../lib/catalog.js';
 import HoverTile from './HoverTile.jsx';
+import SpeedCurve from './SpeedCurve.jsx';
+import ColorPanel from './ColorPanel.jsx';
+import { presetCurve } from '../../../electron/speedcurve.js';
 import { MASK_KEYS, maskAt } from '../lib/scene.js';
 import { trackAt } from '../lib/track.js';
 import { keyframeAt as kfAt } from '../lib/animate.js';
@@ -81,6 +84,24 @@ function TransformSection({ clip, lt, actions, isText }) {
       <Slider kf={kf('scale')} label="Scale" value={tf.scale} min={0.05} max={4} onChange={set('scale')} format={pct} {...sl} />
       <Slider kf={kf('rotation')} label="Rotation" value={tf.rotation} min={-180} max={180} step={1} onChange={set('rotation')} format={(v) => `${Math.round(v)}°`} {...sl} />
       <Slider kf={kf('opacity')} label="Opacity" value={tf.opacity} min={0} max={1} onChange={set('opacity')} format={pct} {...sl} />
+      {(() => {
+        const here = Object.values(clip.keyframes || {}).map((l) => l[keyframeAt(l, lt)]).filter(Boolean);
+        if (!here.length) return null;
+        const cur = here[0].ease || 'ease';
+        return (
+          <div className="field">
+            <span>Easing from this keyframe to the next</span>
+            <div className="anim-grid">
+              {Object.entries(EASINGS).map(([k, e]) => (
+                <button key={k} className={`anim-chip ${cur === k ? 'active' : ''}`} onClick={() => actions.update((p) => {
+                  const c = [...p.tracks.main, ...p.tracks.overlay, ...p.tracks.text].find((x) => x.id === clip.id);
+                  if (c) setEaseAt(c.keyframes, lt, k);
+                })}>{e.name}</button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
       <p className="hint small">◆ adds a keyframe at the playhead. Once a property has keyframes, changing it at another time adds a new one, and the value animates between them.</p>
     </Section>
   );
@@ -108,6 +129,34 @@ function FollowSection({ project, clip, actions }) {
               onChange={(e) => actions.setFollow(clip.id, fl.clipId, e.target.checked)} /> Grow and shrink with the object</label>
           )}
           <p className="hint small">It keeps its current position relative to the object. Drag it in the preview to change the offset.</p>
+        </>
+      )}
+    </Section>
+  );
+}
+
+/** Remove pauses, beats and auto-ducking. */
+function SmartAudio({ clip, actions, music }) {
+  const [level, setLevel] = useState(0.25);
+  return (
+    <Section title="Smart audio">
+      <button className="ghost wide" onClick={() => actions.removePauses(clip.id)}>✂ Remove pauses (cut the silences)</button>
+      {music && (
+        <>
+          <div className="row">
+            <button className="ghost" onClick={() => actions.findBeats(clip.id)}>🥁 {clip.beats ? 'Detect again' : 'Detect beats'}</button>
+            {clip.beats && <span className="dim small">{clip.bpm} BPM · {clip.beats.length} beats</span>}
+          </div>
+          {clip.beats && <button className="ghost wide" onClick={() => actions.snapToBeats(clip.id)}>🎯 Snap video cuts to the beat</button>}
+          <div className="field slider">
+            <div className="field-head"><span>Duck under speech to</span><span className="val">{Math.round(level * 100)}%</span></div>
+            <input type="range" min="0" max="0.8" step="0.05" value={level} onChange={(e) => setLevel(Number(e.target.value))} />
+          </div>
+          <div className="row">
+            <button className="ghost" onClick={() => actions.autoDuck(clip.id, level)}>🔉 {clip.volumeKeys ? 'Duck again' : 'Auto-duck'}</button>
+            {clip.volumeKeys && <button className="ghost small" onClick={() => actions.update((p) => { const c = p.tracks.audio.find((x) => x.id === clip.id) || p.tracks.overlay.find((x) => x.id === clip.id); if (c) delete c.volumeKeys; })}>Remove ducking</button>}
+          </div>
+          <p className="hint small">Auto-duck lowers this music wherever someone speaks in your video clips, then brings it back up.</p>
         </>
       )}
     </Section>
@@ -206,7 +255,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
   const sl = { begin, commit };
   const media = project.media.find((m) => m.id === clip.mediaId);
   const lt = Math.max(0, Math.min(freeDuration(track, clip), time - clipStart(project, clip.id)));
-  const tabList = { visual: ['Video', 'Animation', 'Effects', 'Adjust', 'Mask', 'Tracking', 'Cutout', 'Remove', 'Tools'], text: ['Text', 'Position', 'Animation', 'Effects'], audio: ['Audio', 'Tools'] }[kind];
+  const tabList = { visual: ['Video', 'Animation', 'Effects', 'Adjust', 'Color', 'Mask', 'Tracking', 'Cutout', 'Remove', 'Tools'], text: ['Text', 'Position', 'Animation', 'Effects'], audio: ['Audio', 'Tools'] }[kind];
   const tab = tabList.includes(tabs[kind]) ? tabs[kind] : tabList[0];
   const setTab = (t) => setTabs({ ...tabs, [kind]: t });
 
@@ -311,6 +360,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
           {tab === 'Audio' && (
             <>
               <Section title="Volume"><Slider label="Volume" value={clip.volume} min={0} max={2} onChange={(v) => set((c) => { c.volume = v; })} format={pct} {...sl} /></Section>
+              <SmartAudio clip={clip} actions={actions} music />
               <Section title="Speed">
                 <Seg wide value={clip.speed} options={SPEEDS.map((s) => [s, `${s}x`])} onChange={(s) => once((c) => { c.speed = s; })} />
               </Section>
@@ -368,8 +418,19 @@ export default function Inspector({ project, selected, time, actions, editRegion
               </Section>
             ) : (
               <Section title="Speed">
-                <Seg wide value={clip.speed} options={SPEEDS.map((s) => [s, `${s}x`])} onChange={(s) => once((c) => { c.speed = s; })} />
-                <Slider label="Custom" value={clip.speed} min={0.1} max={8} step={0.05} onChange={(v) => set((c) => { c.speed = v; })} format={(v) => `${v.toFixed(2)}x`} {...sl} />
+                <Seg wide value={clip.speedCurve ? 'curve' : 'normal'} options={[['normal', 'Normal'], ['curve', 'Curve']]}
+                  onChange={(m) => once((c) => { if (m === 'curve') c.speedCurve = c.speedCurve || presetCurve('montage'); else delete c.speedCurve; })} />
+                {clip.speedCurve ? (
+                  <SpeedCurve clip={clip} set={set} once={once} begin={begin} commit={commit} />
+                ) : (
+                  <>
+                    <Seg wide value={clip.speed} options={SPEEDS.map((s) => [s, `${s}x`])} onChange={(s) => once((c) => { c.speed = s; })} />
+                    <Slider label="Custom" value={clip.speed} min={0.1} max={8} step={0.05} onChange={(v) => set((c) => { c.speed = v; })} format={(v) => `${v.toFixed(2)}x`} {...sl} />
+                  </>
+                )}
+                {media?.type === 'video' && (
+                  <button className="ghost wide" onClick={() => actions.runTool('smoothSlow')} title="Creates the frames in between, so slow motion looks smooth">🐢 Smooth slow motion (frame interpolation)</button>
+                )}
               </Section>
             )}
             {media?.hasAudio && (
@@ -410,6 +471,8 @@ export default function Inspector({ project, selected, time, actions, editRegion
             </Section>
           </>
         )}
+
+        {tab === 'Color' && <ColorPanel project={project} clip={clip} set={set} once={once} sl={sl} Section={Section} Slider={Slider} actions={actions} />}
 
         {tab === 'Mask' && (() => {
           const eff = maskAt(clip, lt) || mask;
@@ -482,7 +545,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
           const isVideo = media?.type === 'video';
           const tr = clip.track;
           const placing = editRegion && editRegion.clipId === clip.id && editRegion.kind === 'track';
-          const now = tr ? trackAt(tr, clip.in + lt * (clip.speed || 1)) : null;
+          const now = tr ? trackAt(tr, srcTimeAt(clip, lt)) : null;
           const followers = [...project.tracks.overlay, ...project.tracks.text].filter((c) => c.follow?.clipId === clip.id).length;
           if (!isVideo) return <p className="hint">Motion tracking works on video clips.</p>;
           return (
@@ -598,6 +661,15 @@ export default function Inspector({ project, selected, time, actions, editRegion
 
         {tab === 'Tools' && (
           <>
+            {media?.hasAudio && <SmartAudio clip={clip} actions={actions} />}
+            <Section title="Auto reframe">
+              <p className="hint small">Turns the whole video into a vertical or square one and keeps each clip's subject in the frame, panning as it moves. Clips with a motion track follow the tracked object.</p>
+              <div className="anim-grid">
+                {[['9:16', 'Vertical 9:16'], ['1:1', 'Square 1:1'], ['4:5', 'Portrait 4:5']].map(([k, l]) => (
+                  <button key={k} className="anim-chip" onClick={() => actions.autoReframe(k)}>{l}</button>
+                ))}
+              </div>
+            </Section>
             <Section title="Edit">
               <button className="ghost wide" onClick={() => actions.runTool('freeze')} disabled={isImage}>❄ Freeze frame at playhead</button>
               <button className="ghost wide" onClick={() => actions.runTool('reverse')} disabled={isImage}>⏪ Reverse</button>

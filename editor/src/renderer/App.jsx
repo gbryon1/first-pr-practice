@@ -2,14 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useProject } from './lib/useProject.js';
 import {
   newProject, migrate, makeMainClip, makeOverlayClip, makeAudioClip, makeTextClip, makeSticker, splitAt, removeClip,
-  findClip, layoutMain, timelineEnd, mainDuration, uid, ASPECTS, ANIMATABLE, clipStart, freeDuration, rowCount,
-  maxTransition, DEFAULT_ADJUST, FILTER_PRESETS, fmtTime,
+  findClip, layoutMain, timelineEnd, mainDuration, uid, ASPECTS, ANIMATABLE, clipStart, freeDuration, rowCount, clipDuration,
+  maxTransition, DEFAULT_ADJUST, FILTER_PRESETS, fmtTime, srcTimeAt,
 } from './lib/project.js';
 import { setKeyframe, removeKeyframe, keyframeAt, transformAt } from './lib/animate.js';
 import { slimProject, exportProject } from './lib/exporter.js';
 import { trackedPoint, MASK_KEYS } from './lib/scene.js';
 import { trackAt } from './lib/track.js';
 import { localTime, maskBaseAt } from './lib/uvedit.js';
+import { findSpeech, detectBeats, duckKeys } from './lib/audio.js';
+import { interestPath, smoothPath, reframeKeys, trackPath } from './lib/reframe.js';
 import TopBar from './components/TopBar.jsx';
 import LeftPanel from './components/LeftPanel.jsx';
 import Preview from './components/Preview.jsx';
@@ -257,18 +259,18 @@ export default function App() {
     if (!media) return;
     const labels = {
       reverse: 'Reversing', stabilize: 'Stabilizing', denoise: 'Reducing noise', freeze: 'Freezing frame',
-      extractAudio: 'Extracting audio', removeBg: 'Removing background',
+      extractAudio: 'Extracting audio', removeBg: 'Removing background', smoothSlow: 'Smoothing slow motion',
     };
     const label = labels[op] || 'Changing voice';
     const t = timeRef.current;
     const lt = t - clipStart(p0, f.clip.id);
-    if (op === 'freeze') params.time = f.clip.in + Math.max(0, lt) * f.clip.speed;
+    if (op === 'freeze') params.time = srcTimeAt(f.clip, Math.max(0, lt));
     const { thumb, strip, wave, ...slim } = media;
     const info = await withTask(label, (taskId) => window.api.runTool({ op, media: slim, params, taskId }));
     if (!info) return;
     const rootMedia = p0.media.find((m) => m.id === (media.derivedFrom || media.id)) || media;
     const suffix = {
-      reverse: '(reversed)', stabilize: '(stabilized)', denoise: '(clean audio)', extractAudio: '(audio)', removeBg: '(cutout)',
+      reverse: '(reversed)', stabilize: '(stabilized)', smoothSlow: '(smooth slow-mo)', denoise: '(clean audio)', extractAudio: '(audio)', removeBg: '(cutout)',
       freeze: `· frame ${fmtTime(params.time || 0, false)}`,
     }[op] || `(${op.slice(6)} voice)`;
     const nm = { ...info, id: uid('media'), name: `${rootMedia.name} ${suffix}` };
@@ -431,6 +433,150 @@ export default function App() {
     };
   }, [reset]);
 
+  // ---------------------------------------------------------------- smart audio
+  const mediaOf = (p, c) => p.media.find((m) => m.id === c.mediaId);
+
+  /** Cuts out the silent stretches of a clip ("Remove pauses"). */
+  const removePauses = useCallback(async (clipId) => {
+    const p0 = projectRef.current;
+    const f = findClip(p0, clipId);
+    if (!f || f.track === 'text') return;
+    const c = f.clip;
+    const m = mediaOf(p0, c);
+    if (!m?.hasAudio) { notify('This clip has no sound to look for pauses in.'); return; }
+    if (c.speedCurve) { notify('Remove pauses works on clips without a speed curve.'); return; }
+    const pcm = await withTask('Finding pauses', () => window.api.audioPcm({ path: m.path, start: c.in, end: c.out, rate: 8000 }));
+    if (!pcm) return;
+    const parts = findSpeech(pcm, 8000).map(([a, b]) => [c.in + a, c.in + b]).filter(([a, b]) => b - a > 0.1);
+    const saved = (c.out - c.in - parts.reduce((n, [a, b]) => n + b - a, 0)) / (c.speed || 1);
+    if (parts.length < 1 || saved < 0.2) { notify('No pauses found in this clip.'); return; }
+    update((p) => {
+      const g = findClip(p, clipId);
+      if (!g) return;
+      const orig = g.clip;
+      const pieces = parts.map(([a, b], k) => ({
+        ...structuredClone(orig), id: k === 0 ? orig.id : uid(g.track), in: a, out: b,
+        fadeIn: k === 0 ? orig.fadeIn : 0, fadeOut: k === parts.length - 1 ? orig.fadeOut : 0,
+        keyframes: k === 0 ? orig.keyframes : {}, transition: k === parts.length - 1 ? orig.transition : null,
+      }));
+      if (g.track === 'main') p.tracks.main.splice(g.index, 1, ...pieces);
+      else {
+        let t = orig.start;
+        for (const x of pieces) { x.start = t; t += (x.out - x.in) / (x.speed || 1); }
+        p.tracks[g.track].splice(g.index, 1, ...pieces);
+      }
+    });
+    notify(`Removed ${parts.length - 1 + (parts[0][0] > c.in + 0.05 ? 1 : 0) + (parts[parts.length - 1][1] < c.out - 0.05 ? 1 : 0)} pauses: ${saved.toFixed(1)}s shorter.`);
+  }, [update, withTask, notify]);
+
+  /** Finds the beats of a music clip; they show as ticks on the timeline. */
+  const findBeats = useCallback(async (clipId) => {
+    const p0 = projectRef.current;
+    const c = findClip(p0, clipId)?.clip;
+    const m = c && mediaOf(p0, c);
+    if (!m?.hasAudio) return;
+    const pcm = await withTask('Detecting beats', () => window.api.audioPcm({ path: m.path, start: c.in, end: c.out, rate: 11025 }));
+    if (!pcm) return;
+    const { bpm, beats } = detectBeats(pcm, 11025);
+    if (!beats.length) { notify('No steady beat found in this clip.'); return; }
+    update((p) => { const g = findClip(p, clipId); if (g) { g.clip.beats = beats.map((b) => c.in + b); g.clip.bpm = bpm; } });
+    notify(`Found ${beats.length} beats at ${bpm} BPM.`);
+  }, [update, withTask, notify]);
+
+  /** Shortens main-track clips so each cut lands on a beat of the music. */
+  const snapToBeats = useCallback((clipId) => {
+    const p0 = projectRef.current;
+    const src = (clipId && findClip(p0, clipId)?.clip?.beats ? findClip(p0, clipId).clip : null) || [...p0.tracks.audio, ...p0.tracks.overlay].find((c) => c.beats?.length);
+    if (!src) { notify('Detect the beats of a music clip first.'); return; }
+    const start = src.start ?? 0;
+    const beatTimes = src.beats.map((b) => start + (b - src.in) / (src.speed || 1));
+    let changed = 0;
+    update((p) => {
+      for (let i = 0; i < p.tracks.main.length; i++) {
+        const lay = layoutMain(p)[i];
+        const c = lay.clip;
+        if (c.speedCurve) continue;
+        const candidates = beatTimes.filter((b) => b > lay.start + 0.4 && b <= lay.end - (lay.transitionOut || 0) - 0.02);
+        if (!candidates.length) continue;
+        const tb = candidates[candidates.length - 1];
+        c.out = c.in + (tb - lay.start + (lay.transitionOut || 0)) * (c.speed || 1);
+        changed += 1;
+      }
+    });
+    notify(changed ? `Moved ${changed} cut${changed > 1 ? 's' : ''} onto the beat.` : 'No cuts could be moved onto a beat.');
+  }, [update, notify]);
+
+  /** Lowers a music clip wherever there is speech in the video clips ("auto-ducking"). */
+  const autoDuck = useCallback(async (clipId, level = 0.25) => {
+    const p0 = projectRef.current;
+    const target = findClip(p0, clipId)?.clip;
+    if (!target) return;
+    const speakers = [...layoutMain(p0).map((l) => ({ c: l.clip, start: l.start })), ...p0.tracks.overlay.map((c) => ({ c, start: c.start }))]
+      .filter(({ c }) => c.id !== clipId && (c.volume ?? 1) > 0 && mediaOf(p0, c)?.hasAudio);
+    if (!speakers.length) { notify('There are no clips with speech to duck under.'); return; }
+    const ranges = await withTask('Finding speech', async () => {
+      const out = [];
+      for (const { c, start } of speakers) {
+        const m = mediaOf(p0, c);
+        const pcm = await window.api.audioPcm({ path: m.path, start: c.in, end: c.out, rate: 8000 });
+        const sp = (c.out - c.in) / Math.max(1e-6, clipDuration(c));
+        for (const [a, b] of findSpeech(pcm, 8000, { below: 28, minSilence: 0.35, pad: 0.05 })) out.push([start + a / sp, start + b / sp]);
+      }
+      return out;
+    });
+    if (!ranges) return;
+    update((p) => {
+      const g = findClip(p, clipId);
+      if (!g) return;
+      const keys = duckKeys(ranges, g.clip.start ?? clipStart(p, clipId), freeDuration(g.track, g.clip), { level });
+      if (keys.length > 2) g.clip.volumeKeys = keys; else delete g.clip.volumeKeys;
+    });
+    notify(ranges.length ? 'The music now dips under speech.' : 'No speech found.');
+  }, [update, withTask, notify]);
+
+  /** Auto reframe: change the canvas shape and keep each clip's subject in frame. */
+  const autoReframe = useCallback(async (aspect) => {
+    const p0 = projectRef.current;
+    const { width: FW, height: FH } = ASPECTS[aspect];
+    const frameAspect = FW / FH;
+    const jobs = p0.tracks.main.map((c) => ({ c, m: mediaOf(p0, c) })).filter(({ m }) => m && m.type === 'video' && m.width / m.height > frameAspect + 0.01);
+    const results = await withTask('Reframing', async (taskId) => {
+      const out = {};
+      for (let n = 0; n < jobs.length; n++) {
+        const { c, m } = jobs[n];
+        let path;
+        if (c.track) path = trackPath(c.track);
+        else {
+          const h = 90;
+          const w = Math.max(32, Math.round((h * m.width) / m.height / 2) * 2);
+          const frames = await window.api.greyFrames({ path: m.path, start: c.in, end: c.out, fps: 4, width: w, height: h });
+          path = interestPath(frames);
+        }
+        const sm = smoothPath(path);
+        const sp = c.speedCurve ? null : c.speed || 1;
+        // source time -> clip-local time (constant speed; with a curve, the average speed)
+        const avg = (c.out - c.in) / Math.max(1e-6, clipDuration(c));
+        out[c.id] = reframeKeys(sm, m.width / m.height, frameAspect, (st) => (st - c.in) / (sp || avg));
+        setTask((t) => (t ? { ...t, progress: (n + 1) / jobs.length } : t));
+      }
+      return out;
+    });
+    if (!results) return;
+    update((p) => {
+      p.settings = { ...p.settings, width: FW, height: FH, aspect };
+      for (const c of p.tracks.main) {
+        const keys = results[c.id];
+        if (!keys) continue;
+        c.fit = 'cover';
+        c.transform = { ...c.transform, x: 0.5, scale: 1 };
+        c.keyframes = { ...(c.keyframes || {}), x: keys.length > 1 ? keys : undefined };
+        if (keys.length === 1) c.transform.x = keys[0].v;
+        if (!c.keyframes.x) delete c.keyframes.x;
+      }
+    });
+    notify(`Reframed ${jobs.length} clip${jobs.length === 1 ? '' : 's'} to ${ASPECTS[aspect].label}.`);
+  }, [update, withTask, notify]);
+
   /** Removal areas (logo / object remover) live on the clip as normalised rectangles. */
   const setRegion = useCallback((clipId, index, patch, opts) => update((p) => {
     const f = findClip(p, clipId);
@@ -490,7 +636,7 @@ export default function App() {
     c.maskKeyframes = proxy.keyframes;
   }), [update]);
 
-  const trackNow = (c) => (c.track ? trackAt(c.track, c.in + localTime(projectRef.current, c, timeRef.current) * (c.speed || 1)) : null);
+  const trackNow = (c) => (c.track ? trackAt(c.track, srcTimeAt(c, localTime(projectRef.current, c, timeRef.current))) : null);
 
   /** Shows the tracking box on the clip, ready to be placed over the object. */
   const placeTrackBox = useCallback((clipId) => {
@@ -511,7 +657,7 @@ export default function App() {
     const c = f.clip;
     const media = p0.media.find((m) => m.id === c.mediaId);
     if (!media || media.type !== 'video') { notify('Tracking needs a video clip.'); return; }
-    const t0 = c.in + localTime(p0, c, timeRef.current) * (c.speed || 1);
+    const t0 = srcTimeAt(c, localTime(p0, c, timeRef.current));
     const { thumb, strip, wave, ...slim } = media;
     setEditRegion(null);
     const track = await withTask('Tracking', (taskId) => window.api.trackObject({
@@ -538,7 +684,7 @@ export default function App() {
     const c = findClip(p, clipId)?.clip;
     if (!c) return;
     const lt = localTime(p, c, timeRef.current);
-    const ref = c.track ? trackAt(c.track, c.in + lt * (c.speed || 1)) : null;
+    const ref = c.track ? trackAt(c.track, srcTimeAt(c, lt)) : null;
     const set = (o) => ({ ...o, follow: !!on && !!ref, followRef: on && ref ? { x: ref.x, y: ref.y, s: ref.s } : o.followRef });
     if (what === 'mask') c.mask = set(c.mask);
     else if (c.removals?.[what]) c.removals[what] = set(c.removals[what]);
@@ -607,6 +753,7 @@ export default function App() {
     setPlaying, setLeftTab, notify,
     setEditRegion, setRegion, addRegion, setHover, applyEdit, setMaskProps, toggleMaskKeyframe,
     placeTrackBox, runTracking, deleteTrack, followOwn, coverObject, setFollow, addFollower,
+    removePauses, findBeats, snapToBeats, autoDuck, autoReframe,
   };
 
   return (

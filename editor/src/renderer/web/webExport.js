@@ -3,7 +3,8 @@ import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { Compositor } from '../lib/gl/compositor.js';
 import { buildScene } from '../lib/scene.js';
 import { PreviewSources } from '../lib/sources.js';
-import { layoutMain, mainDuration, clipDuration } from '../lib/project.js';
+import { layoutMain, mainDuration, clipDuration, hasCurve } from '../lib/project.js';
+import { segments } from '../../../electron/speedcurve.js';
 import { seekTo, decodeAudio } from './media.js';
 
 /** Frame source that seeks a video element per clip to the exact time of each exported frame. */
@@ -56,16 +57,28 @@ async function mixAudio(project, total) {
     const dur = Math.min(clipDuration(c), total - c.start);
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.playbackRate.value = c.speed || 1;
-    const g = ctx.createGain();
-    const vol = c.volume ?? 1;
     const s = c.start;
     const e = s + dur;
+    if (hasCurve(c)) {
+      // Speed ramp: automate the playback rate along the curve.
+      for (const g of segments(c, 48)) if (g.t0 < dur) src.playbackRate.setValueAtTime((g.s1 - g.s0) / Math.max(1e-6, g.t1 - g.t0), s + g.t0);
+    } else src.playbackRate.value = c.speed || 1;
+    const g = ctx.createGain();
+    const vol = c.volume ?? 1;
     g.gain.setValueAtTime(c.fadeIn > 0 ? 0 : vol, s);
     if (c.fadeIn > 0) g.gain.linearRampToValueAtTime(vol, s + Math.min(c.fadeIn, dur));
     if (c.fadeOut > 0) { g.gain.setValueAtTime(vol, Math.max(s, e - c.fadeOut)); g.gain.linearRampToValueAtTime(0, e); }
-    src.connect(g).connect(ctx.destination);
-    src.start(s, c.in, dur * (c.speed || 1));
+    let node = src.connect(g);
+    const vk = (c.volumeKeys || []).filter((k) => k.t <= dur);
+    if (vk.length) {
+      const duck = ctx.createGain();
+      duck.gain.setValueAtTime(vk[0].v, s);
+      for (const k of vk) duck.gain.linearRampToValueAtTime(k.v, s + k.t);
+      node = node.connect(duck);
+    }
+    node.connect(ctx.destination);
+    src.start(s, c.in);
+    src.stop(e);
   }
   return ctx.startRendering();
 }

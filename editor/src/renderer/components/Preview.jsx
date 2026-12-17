@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { fmtTime, clipStart, findClip } from '../lib/project.js';
+import { fmtTime, clipStart, findClip, srcTimeAt } from '../lib/project.js';
 import { editTarget } from '../lib/uvedit.js';
 import { trackAt } from '../lib/track.js';
 import { transformAt } from '../lib/animate.js';
@@ -230,7 +230,7 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
           const step = Math.max(1, Math.floor(tr.points.length / 300));
           next.path = tr.points.filter((_, i) => i % step === 0).map((q) => ({ ...uvToCanvas(g, q.x, q.y), lost: q.lost }));
           const lt = Math.max(0, s.time - clipStart(s.project, f.clip.id));
-          const now = trackAt(tr, f.clip.in + lt * (f.clip.speed || 1));
+          const now = trackAt(tr, srcTimeAt(f.clip, lt));
           if (now) next.now = uvToCanvas(g, now.x, now.y);
         }
       }

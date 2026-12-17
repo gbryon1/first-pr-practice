@@ -4,6 +4,7 @@
 const HEADER = `#version 300 es
 precision highp float;
 precision highp int;
+precision highp sampler3D;
 `;
 
 const COMMON = `
@@ -158,6 +159,85 @@ float sdStar(vec2 p, float r, float rf) {
   return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
+// Pro colour: curves (256x1 lookup), HSL per colour range, 3D LUT, skin retouch
+uniform sampler2D u_curve;
+uniform bool u_hasCurve;
+uniform vec3 u_hsl[8];
+uniform bool u_hasHsl;
+uniform sampler3D u_lut;
+uniform bool u_hasLut;
+uniform float u_lutSize, u_lutAmt;
+uniform float u_rSmooth, u_rBright, u_rEven;
+
+vec3 rgb2hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+}
+
+/** How skin-like a colour is (0..1), from its chroma in YCbCr. */
+float skinness(vec3 c) {
+  float cb = -0.169 * c.r - 0.331 * c.g + 0.5 * c.b + 0.5;
+  float cr = 0.5 * c.r - 0.419 * c.g - 0.081 * c.b + 0.5;
+  return smoothstep(0.30, 0.35, cb) * (1.0 - smoothstep(0.49, 0.53, cb)) * smoothstep(0.52, 0.55, cr) * (1.0 - smoothstep(0.67, 0.70, cr));
+}
+
+const float HSL_CENTERS[8] = float[8](0.0, 30.0, 60.0, 120.0, 180.0, 225.0, 270.0, 315.0);
+
+vec3 proColor(vec3 rgb, vec2 uv) {
+  if (u_hasHsl) {
+    vec3 h = rgb2hsv(clamp(rgb, 0.0, 1.0));
+    float deg = h.x * 360.0;
+    float dh = 0.0, ds = 0.0, dl = 0.0;
+    for (int i = 0; i < 8; i++) {
+      float d = abs(mod(deg - HSL_CENTERS[i] + 180.0, 360.0) - 180.0);
+      float w = max(0.0, 1.0 - d / 40.0) * smoothstep(0.04, 0.18, h.y);
+      dh += w * u_hsl[i].x; ds += w * u_hsl[i].y; dl += w * u_hsl[i].z;
+    }
+    h.x = fract(h.x + dh * 25.0 / 360.0);
+    h.y = clamp(h.y * (1.0 + ds), 0.0, 1.0);
+    h.z = clamp(h.z * (1.0 + dl * 0.5), 0.0, 1.0);
+    rgb = hsv2rgb(h);
+  }
+  if (u_hasCurve) {
+    vec3 q = clamp(rgb, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0;
+    rgb = vec3(texture(u_curve, vec2(q.r, 0.5)).r, texture(u_curve, vec2(q.g, 0.5)).g, texture(u_curve, vec2(q.b, 0.5)).b);
+  }
+  if (u_hasLut) {
+    vec3 q = clamp(rgb, 0.0, 1.0) * ((u_lutSize - 1.0) / u_lutSize) + 0.5 / u_lutSize;
+    rgb = mix(rgb, texture(u_lut, q).rgb, u_lutAmt);
+  }
+  return rgb;
+}
+
+/** Edge-preserving skin smoothing (a small bilateral filter, only where the colour looks like skin). */
+vec3 retouch(vec3 rgb, vec2 uv) {
+  float m = skinness(rgb);
+  if (m < 0.01) return rgb;
+  vec3 res = rgb;
+  if (u_rSmooth > 0.001) {
+    float r = 0.006 * max(u_srcSize.x, u_srcSize.y) * u_rSmooth;
+    vec3 acc = rgb;
+    float wsum = 1.0;
+    for (int i = 0; i < 16; i++) {
+      float fi = float(i);
+      float ang = fi * 2.39996;
+      vec2 o = vec2(cos(ang), sin(ang)) * r * sqrt((fi + 0.5) / 16.0) / u_srcSize;
+      vec3 s = unp(texture(u_src, uv + o));
+      float w = exp(-dot(s - rgb, s - rgb) * 40.0);
+      acc += s * w;
+      wsum += w;
+    }
+    res = mix(rgb, acc / wsum, m * min(1.0, u_rSmooth));
+  }
+  res += m * u_rBright * 0.12;
+  res.r -= m * u_rEven * 0.05;
+  res.g += m * u_rEven * 0.015;
+  return res;
+}
+
 uniform vec2 u_poly[24];   // pen mask points in clip uv
 uniform int u_polyN;
 
@@ -234,6 +314,7 @@ void main() {
     a *= k;
   }
   if (u_hasMatte) a *= texture(u_matte, uv).r;
+  if (u_rSmooth > 0.001 || u_rBright > 0.001 || u_rEven > 0.001) rgb = retouch(rgb, uv);
 
   rgb = rgb * (1.0 + u_bri * 0.6) + u_bri * 0.08;
   rgb = (rgb - 0.5) * u_con + 0.5;
@@ -246,6 +327,7 @@ void main() {
     vec2 q = (uv - 0.5) * vec2(u_quadSize.x / u_quadSize.y, 1.0);
     rgb *= 1.0 - u_vig * smoothstep(0.25, 0.95, length(q) * 1.1);
   }
+  rgb = proColor(rgb, uv);
   a *= maskAlpha(uv) * u_opacity;
   o = pre(rgb, a);
 }`;

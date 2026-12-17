@@ -237,11 +237,50 @@ export async function installWebApi() {
         if (!buf) throw new Error('This clip has no sound that the browser can read.');
         return addFile(new File([wavBlob(buf)], `${stem} audio.wav`, { type: 'audio/wav' }));
       }
-      const names = { reverse: 'Reverse', stabilize: 'Stabilize', denoise: 'Noise reduction', removeBg: 'Background removal' };
+      const names = { reverse: 'Reverse', stabilize: 'Stabilize', denoise: 'Noise reduction', removeBg: 'Background removal', smoothSlow: 'Smooth slow motion' };
       throw DESKTOP_ONLY(names[op] || 'The voice changer');
     },
     transcribe: async () => { throw DESKTOP_ONLY('Auto-captions'); },
     listEncoders: async () => [{ id: 'none', label: 'Browser encoder' }],
+    greyFrames: async ({ path, start = 0, end, fps = 4, width = 160, height = 90 }) => {
+      const e = entry(path);
+      if (!e) throw new Error('The file for this clip is missing. Import it again.');
+      const v = document.createElement('video');
+      v.muted = true;
+      v.preload = 'auto';
+      v.src = e.url;
+      await new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('Could not read the video')); });
+      const c = document.createElement('canvas');
+      c.width = width;
+      c.height = height;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      const out = [];
+      for (let t = start; t < Math.min(end, v.duration); t += 1 / fps) {
+        await seekTo(v, t);
+        g.drawImage(v, 0, 0, width, height);
+        const d = g.getImageData(0, 0, width, height).data;
+        const grey = new Uint8Array(width * height);
+        for (let i = 0, j = 0; j < grey.length; i += 4, j++) grey[j] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+        out.push({ t, data: grey, w: width, h: height });
+      }
+      v.removeAttribute('src');
+      v.load();
+      return out;
+    },
+    audioPcm: async ({ path, start = 0, end, rate = 8000 }) => {
+      const e = entry(path);
+      if (!e) throw new Error('The file for this clip is missing. Import it again.');
+      const buf = await decodeAudio(e.file);
+      if (!buf) return new Float32Array(0);
+      const stop = Math.min(end ?? buf.duration, buf.duration);
+      const len = Math.max(1, Math.ceil((stop - start) * rate));
+      const ctx = new OfflineAudioContext(1, len, rate);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0, start, stop - start);
+      return (await ctx.startRendering()).getChannelData(0);
+    },
     trackObject,
     cancelTracking: async () => { trackCancel = true; },
     showItem: async () => {},
