@@ -416,3 +416,27 @@ module.exports = {
   probeMedia, importFile, FrameReader, detectEncoders, videoCodecArgs, startEncoder, renderAudioMix,
   reverseMedia, stabilizeMedia, processAudio, availableFilters, freezeFrame, extractAudio, cacheName, cached, VOICES, ENC,
 };
+
+// ------------------------------------------------------------------ motion tracking
+const { Worker } = require('worker_threads');
+
+/**
+ * Tracks the object inside `box` (normalised x, y = centre, w, h on the source frame at source time t0)
+ * through [tin, tout] of the source. Returns { promise, cancel }.
+ */
+function trackObject({ info, tin, tout, t0, box }, onProgress) {
+  const file = path.join(__dirname, 'track-worker.js').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+  const w = new Worker(file, {
+    workerData: { ffmpeg: FFMPEG, path: info.path, tin, tout, t0, box, fps: info.fps, width: info.width, height: info.height },
+  });
+  const promise = new Promise((resolve, reject) => {
+    w.on('message', (m) => {
+      if (m.type === 'progress') onProgress && onProgress(m.progress);
+      else if (m.type === 'done') { resolve(m.track); w.terminate(); } else if (m.type === 'cancelled') { reject(new Error('Tracking cancelled')); w.terminate(); } else if (m.type === 'error') { reject(new Error(m.error)); w.terminate(); }
+    });
+    w.on('error', reject);
+  });
+  return { promise, cancel: () => w.postMessage('cancel') };
+}
+
+module.exports.trackObject = trackObject;

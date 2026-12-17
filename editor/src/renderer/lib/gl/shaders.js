@@ -158,8 +158,34 @@ float sdStar(vec2 p, float r, float rf) {
   return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
+uniform vec2 u_poly[24];   // pen mask points in clip uv
+uniform int u_polyN;
+
+/** Pen mask: inside test by crossings, soft edge from the distance to the nearest segment. */
+float penAlpha(vec2 uv) {
+  vec2 P = uv * u_quadSize;
+  bool inside = false;
+  float dmin = 1e9;
+  for (int i = 0; i < 24; i++) {
+    if (i >= u_polyN) break;
+    int j = i == 0 ? u_polyN - 1 : i - 1;
+    vec2 a = u_poly[i] * u_quadSize;
+    vec2 b = u_poly[j] * u_quadSize;
+    if (((a.y > P.y) != (b.y > P.y)) && (P.x < (b.x - a.x) * (P.y - a.y) / (b.y - a.y) + a.x)) inside = !inside;
+    vec2 pa = P - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    dmin = min(dmin, length(pa - ba * h));
+  }
+  float fpx = max(u_mfeather * min(u_quadSize.x, u_quadSize.y), 0.75);
+  float d = (inside ? -dmin : dmin) / fpx;
+  float al = 1.0 - smoothstep(-1.0, 1.0, d);
+  return u_minv ? 1.0 - al : al;
+}
+
 float maskAlpha(vec2 uv) {
   if (u_mask == 0) return 1.0;
+  if (u_mask == 7) return u_polyN >= 3 ? penAlpha(uv) : 1.0;
   vec2 half_ = max(u_mrect.zw * u_quadSize * 0.5, vec2(1.0));
   vec2 p = (uv - u_mrect.xy) * u_quadSize;
   float a = radians(-u_mrot);

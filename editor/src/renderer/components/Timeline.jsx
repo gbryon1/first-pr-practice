@@ -249,6 +249,8 @@ export default function Timeline({
       {c.filter && c.filter !== 'None' && <em> · {c.filter}</em>}
       {c.matteMediaId && <em> · cutout</em>}
       {c.reversed && <em> · reversed</em>}
+      {c.track && <em className="trk"> · tracked</em>}
+      {c.follow && <em className="trk"> · following</em>}
     </>
   );
 

@@ -1,6 +1,41 @@
 // Builds the list of layers visible at a given time. Pure: used by both preview and export.
 import { layoutMain, clipDuration, fadeAlpha, DEFAULT_ADJUST } from './project.js';
-import { transformAt, animModifiers } from './animate.js';
+import { transformAt, animModifiers, evalKeyframes } from './animate.js';
+import { placement, uvToFrame } from './geometry.js';
+import { trackAt, followPoint } from './track.js';
+
+export const MASK_KEYS = ['x', 'y', 'w', 'h', 'rotation', 'feather'];
+
+/** The clip's mask at clip-local time lt: keyframes applied, then moved with the clip's own motion track. */
+export function maskAt(clip, lt) {
+  if (!clip.mask || clip.mask.type === 'none') return clip.mask;
+  const m = { ...clip.mask };
+  for (const k of MASK_KEYS) m[k] = evalKeyframes(clip.maskKeyframes?.[k], lt, m[k]);
+  const p = m.follow && m.followRef && clip.track ? trackAt(clip.track, clip.in + lt * (clip.speed || 1)) : null;
+  if (p) {
+    const c = followPoint({ x: m.x, y: m.y }, m.followRef, p, m.followScale !== false);
+    m.x = c.x;
+    m.y = c.y;
+    m.w *= c.k;
+    m.h *= c.k;
+    if (m.points) m.points = m.points.map((pt) => followPoint(pt, m.followRef, p, m.followScale !== false));
+  }
+  return m;
+}
+
+/** The clip's removal areas at lt, moved with its motion track where they follow it. */
+export function removalsAt(clip, lt) {
+  const list = clip.removals || [];
+  if (!clip.track || !list.some((r) => r.follow)) return list;
+  const p = trackAt(clip.track, clip.in + lt * (clip.speed || 1));
+  return list.map((r) => {
+    if (!r.follow || !r.followRef || !p) return r;
+    const c = followPoint({ x: r.x + r.w / 2, y: r.y + r.h / 2 }, r.followRef, p, true);
+    const w = r.w * c.k;
+    const h = r.h * c.k;
+    return { ...r, x: c.x - w / 2, y: c.y - h / 2, w, h };
+  });
+}
 
 function visualLayer(clip, media, lt, dur, isMain) {
   const tf = transformAt(clip, lt);
@@ -24,13 +59,53 @@ function visualLayer(clip, media, lt, dur, isMain) {
     blur: (clip.adjust?.blur || 0) + m.blur,
     adjust: { ...DEFAULT_ADJUST, ...(clip.adjust || {}) },
     effects: clip.effects || [],
-    mask: clip.mask,
+    mask: maskAt(clip, lt),
     chroma: clip.chroma,
     blend: isMain ? 'normal' : clip.blend || 'normal',
     fit: clip.fit || 'contain',
     matteMediaId: clip.matteMediaId || null,
-    removals: clip.removals || [],
+    removals: removalsAt(clip, lt),
   };
+}
+
+/** Finds a main or overlay clip and its timeline start. */
+function locate(project, layout, id) {
+  const l = layout.find((x) => x.clip.id === id);
+  if (l) return { clip: l.clip, start: l.start, dur: l.end - l.start, isMain: true };
+  const o = project.tracks.overlay.find((c) => c.id === id);
+  return o ? { clip: o, start: o.start, dur: clipDuration(o), isMain: false } : null;
+}
+
+/**
+ * Where the object tracked in clip `id` is at timeline time t, as fractions of the frame,
+ * plus a size factor (tracked scale x the clip's own scale). Null if there is no track.
+ */
+export function trackedPoint(project, id, t, layout = layoutMain(project)) {
+  const f = locate(project, layout, id);
+  if (!f || !f.clip.track) return null;
+  const media = project.media.find((m) => m.id === f.clip.mediaId);
+  if (!media) return null;
+  const lt = Math.max(0, Math.min(f.dur - 1e-3, t - f.start));
+  const p = trackAt(f.clip.track, f.clip.in + lt * (f.clip.speed || 1));
+  if (!p) return null;
+  const L = visualLayer(f.clip, media, lt, f.dur, f.isMain);
+  const { width: W, height: H } = project.settings;
+  const pl = placement(L, media.width || W, media.height || H, W, H);
+  const q = uvToFrame(pl, p.x, p.y);
+  return { x: q.x / W, y: q.y / H, s: p.s * L.scale };
+}
+
+/** Applies a "follow tracked object" link to a layer (overlay, text or sticker). */
+function applyFollow(project, layout, layer, t) {
+  const fl = layer.clip.follow;
+  if (!fl || !fl.clipId || fl.clipId === layer.id) return layer;
+  const q = trackedPoint(project, fl.clipId, t, layout);
+  if (!q) return layer;
+  const m = animModifiers(layer.clip.anim, layer.lt, layer.dur);
+  layer.x = q.x + fl.dx + m.dx;
+  layer.y = q.y + fl.dy + m.dy;
+  if (fl.scale && fl.s0) layer.scale *= q.s / fl.s0;
+  return layer;
 }
 
 /**
@@ -64,7 +139,7 @@ export function buildScene(project, t) {
     .sort((a, b) => (a.row ?? 0) - (b.row ?? 0));
   for (const c of overlays) {
     const m = media.get(c.mediaId);
-    if (m && m.type !== 'audio') layers.push(visualLayer(c, m, t - c.start, clipDuration(c), false));
+    if (m && m.type !== 'audio') layers.push(applyFollow(project, layout, visualLayer(c, m, t - c.start, clipDuration(c), false), t));
   }
 
   const texts = project.tracks.text
@@ -82,6 +157,7 @@ export function buildScene(project, t) {
       blur: m.blur, reveal: m.reveal, adjust: DEFAULT_ADJUST, effects: c.effects || [],
       mask: null, chroma: null, blend: c.blend || 'normal', fit: 'native',
     });
+    applyFollow(project, layout, layers[layers.length - 1], t);
   }
   return { t, main, transition, layers, total };
 }

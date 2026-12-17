@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { fmtTime, clipStart, findClip } from '../lib/project.js';
+import { editTarget } from '../lib/uvedit.js';
+import { trackAt } from '../lib/track.js';
 import { transformAt } from '../lib/animate.js';
 import { buildScene } from '../lib/scene.js';
 import { Compositor } from '../lib/gl/compositor.js';
@@ -92,6 +94,7 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
       measure(scene, s);
       positionBox(s);
       positionRegion(s);
+      updateOverlay(s);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
@@ -136,63 +139,125 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
     box.style.transform = `rotate(${g.rot}deg)`;
   }
 
-  /** The removal area being placed, drawn in the clip's own (rotated, scaled) frame. */
-  function regionGeo(s) {
-    const er = s.editRegion;
-    if (!er) return null;
-    const g = geo.current.get(er.clipId);
-    const f = findClip(s.project, er.clipId);
-    const r = f?.clip.removals?.[er.index];
-    if (!g || !r) return null;
+  // ------------------------------------------------------------------ on-canvas editing in a clip's own coordinates
+  const uvToCanvas = (g, u, v) => {
     const a = (g.rot * Math.PI) / 180;
-    const lx = (r.x + r.w / 2 - 0.5) * g.w;
-    const ly = (r.y + r.h / 2 - 0.5) * g.h;
-    return { g, r, cx: g.cx + lx * Math.cos(a) - ly * Math.sin(a), cy: g.cy + lx * Math.sin(a) + ly * Math.cos(a), w: r.w * g.w, h: r.h * g.h };
+    const lx = (u - 0.5) * g.w;
+    const ly = (v - 0.5) * g.h;
+    return { x: g.cx + lx * Math.cos(a) - ly * Math.sin(a), y: g.cy + lx * Math.sin(a) + ly * Math.cos(a) };
+  };
+  const canvasToUv = (g, x, y) => {
+    const a = (-g.rot * Math.PI) / 180;
+    const dx = x - g.cx;
+    const dy = y - g.cy;
+    return { u: (dx * Math.cos(a) - dy * Math.sin(a)) / g.w + 0.5, v: (dx * Math.sin(a) + dy * Math.cos(a)) / g.h + 0.5 };
+  };
+
+  /** The box / mask being edited and the geometry of its clip right now. */
+  function editGeo(s) {
+    const ue = s.editRegion;
+    if (!ue || ue.kind === 'trackview') return null;
+    const g = geo.current.get(ue.clipId);
+    if (!g) return null;
+    const tg = editTarget(s.project, { kind: 'removal', ...ue }, s.time);
+    return tg ? { g, tg, ue: { kind: 'removal', ...ue } } : null;
   }
 
   function positionRegion(s) {
     const box = regionRef.current;
     const canvas = canvasRef.current;
     if (!box || !canvas) return;
-    const rg = regionGeo(s);
-    if (!rg) { box.style.display = 'none'; return; }
-    if (boxRef.current) boxRef.current.style.display = 'none';
+    const eg = editGeo(s);
+    // While editing a box or pen mask, the layer's own selection handles step aside.
+    if (eg && boxRef.current) boxRef.current.style.display = 'none';
+    if (!eg || eg.ue.kind === 'pen') { box.style.display = 'none'; return; }
+    const { g, tg, ue } = eg;
+    const r = tg.rect;
+    const c = uvToCanvas(g, r.cx, r.cy);
     const rc = canvas.getBoundingClientRect();
     const parent = box.parentElement.getBoundingClientRect();
     const sx = rc.width / s.pw;
+    const w = r.w * g.w * sx;
+    const h = r.h * g.h * sx;
     box.style.display = 'block';
-    box.style.width = `${rg.w * sx}px`;
-    box.style.height = `${rg.h * sx}px`;
-    box.style.left = `${rc.left - parent.left + rg.cx * sx - (rg.w * sx) / 2}px`;
-    box.style.top = `${rc.top - parent.top + rg.cy * sx - (rg.h * sx) / 2}px`;
-    box.style.transform = `rotate(${rg.g.rot}deg)`;
+    box.dataset.kind = ue.kind;
+    box.style.width = `${w}px`;
+    box.style.height = `${h}px`;
+    box.style.left = `${rc.left - parent.left + c.x * sx - w / 2}px`;
+    box.style.top = `${rc.top - parent.top + c.y * sx - h / 2}px`;
+    box.style.transform = `rotate(${g.rot + (r.rot || 0)}deg)`;
+    const label = box.querySelector('.region-label');
+    if (label) label.textContent = { track: 'object to track', removal: 'remove', mask: 'mask' }[ue.kind] || '';
   }
 
-  const startRegionDrag = (e, mode) => {
+  /** SVG overlay: pen-mask points and the tracked path, drawn in canvas pixels. */
+  const [overlay, setOverlay] = useState(null);
+  const overlayKey = useRef('');
+  function updateOverlay(s) {
+    let next = null;
+    const ue = s.editRegion;
+    const canvas = canvasRef.current;
+    if (ue && canvas) {
+      const g = geo.current.get(ue.clipId);
+      const f = g && findClip(s.project, ue.clipId);
+      if (g && f) {
+        const rc = canvas.getBoundingClientRect();
+        const parent = canvas.parentElement.getBoundingClientRect();
+        next = { left: rc.left - parent.left, top: rc.top - parent.top, width: rc.width, height: rc.height, pen: null, path: null };
+        if (ue.kind === 'pen') {
+          const tg = editTarget(s.project, ue, s.time);
+          next.pen = (tg?.mask?.points || []).map((q) => uvToCanvas(g, q.x, q.y));
+        }
+        const tr = f.clip.track;
+        if (tr && (ue.kind === 'track' || ue.kind === 'trackview' || ue.kind === 'pen' || ue.kind === 'mask')) {
+          const step = Math.max(1, Math.floor(tr.points.length / 300));
+          next.path = tr.points.filter((_, i) => i % step === 0).map((q) => ({ ...uvToCanvas(g, q.x, q.y), lost: q.lost }));
+          const lt = Math.max(0, s.time - clipStart(s.project, f.clip.id));
+          const now = trackAt(tr, f.clip.in + lt * (f.clip.speed || 1));
+          if (now) next.now = uvToCanvas(g, now.x, now.y);
+        }
+      }
+    }
+    const key = next ? JSON.stringify(next) : '';
+    if (key !== overlayKey.current) { overlayKey.current = key; setOverlay(next); }
+  }
+
+  const startEditDrag = (e, mode) => {
     e.preventDefault();
     e.stopPropagation();
     const s = live.current;
-    const rg = regionGeo(s);
-    if (!rg) return;
-    const { g, r } = rg;
-    const r0 = { ...r };
+    const eg = editGeo(s);
+    if (!eg) return;
+    const { g, tg, ue } = eg;
+    const r0 = { ...tg.rect };
     const p0 = toCanvas(e);
-    const a = (g.rot * Math.PI) / 180;
+    const u0 = canvasToUv(g, p0.x, p0.y);
     actions.begin();
-    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
     const move = (ev) => {
       const p = toCanvas(ev);
-      const dx = p.x - p0.x;
-      const dy = p.y - p0.y;
-      const du = (dx * Math.cos(a) + dy * Math.sin(a)) / g.w;
-      const dv = (-dx * Math.sin(a) + dy * Math.cos(a)) / g.h;
-      const n = { ...r0 };
-      if (mode === 'move') { n.x = clamp(r0.x + du, 0, 1 - r0.w); n.y = clamp(r0.y + dv, 0, 1 - r0.h); }
-      if (mode.includes('l')) { n.x = clamp(r0.x + du, 0, r0.x + r0.w - 0.01); n.w = r0.x + r0.w - n.x; }
-      if (mode.includes('r')) n.w = clamp(r0.w + du, 0.01, 1 - r0.x);
-      if (mode.includes('t')) { n.y = clamp(r0.y + dv, 0, r0.y + r0.h - 0.01); n.h = r0.y + r0.h - n.y; }
-      if (mode.includes('b')) n.h = clamp(r0.h + dv, 0.01, 1 - r0.y);
-      actions.setRegion(s.editRegion.clipId, s.editRegion.index, { x: n.x, y: n.y, w: n.w, h: n.h }, { live: true });
+      const u = canvasToUv(g, p.x, p.y);
+      let r = r0;
+      if (mode === 'move') r = { ...r0, cx: r0.cx + (u.u - u0.u), cy: r0.cy + (u.v - u0.v) };
+      else if (mode === 'corner') {
+        // Resize symmetrically about the centre, in the box's own (rotated) axes.
+        const lx = (u.u - r0.cx) * g.w;
+        const ly = (u.v - r0.cy) * g.h;
+        const a = (-(r0.rot || 0) * Math.PI) / 180;
+        const qx = lx * Math.cos(a) - ly * Math.sin(a);
+        const qy = lx * Math.sin(a) + ly * Math.cos(a);
+        r = { ...r0, w: Math.max(0.01, (2 * Math.abs(qx)) / g.w), h: Math.max(0.01, (2 * Math.abs(qy)) / g.h) };
+      } else if (mode === 'rotate') {
+        const deg = (Math.atan2((u.v - r0.cy) * g.h, (u.u - r0.cx) * g.w) * 180) / Math.PI + 90;
+        let rot = Math.round(deg);
+        if (rot > 180) rot -= 360;
+        r = { ...r0, rot };
+      }
+      const patch = tg.toPatch(r);
+      if (patch.mask) {
+        const keys = mode === 'move' ? ['x', 'y'] : mode === 'corner' ? ['w', 'h'] : ['rotation'];
+        patch.mask = Object.fromEntries(keys.map((k) => [k, patch.mask[k]]));
+      }
+      actions.applyEdit(ue, patch, { live: true });
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
@@ -201,6 +266,51 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+  };
+
+  // Pen mask: click to add a point, drag a point to move it, double-click a point to delete it.
+  const penAdd = (e) => {
+    const s = live.current;
+    const eg = editGeo(s);
+    if (!eg || eg.ue.kind !== 'pen') return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const p = toCanvas(e);
+    const u = canvasToUv(eg.g, p.x, p.y);
+    const cur = eg.tg.mask.points || [];
+    if (cur.length >= 24) return true;
+    actions.applyEdit(eg.ue, { points: eg.tg.pointsToBase([...cur, { x: u.u, y: u.v }]) });
+    return true;
+  };
+  const penDrag = (e, i) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const s = live.current;
+    const eg = editGeo(s);
+    if (!eg) return;
+    const pts0 = eg.tg.mask.points || [];
+    actions.begin();
+    const move = (ev) => {
+      const p = toCanvas(ev);
+      const u = canvasToUv(eg.g, p.x, p.y);
+      const pts = pts0.map((q, j) => (j === i ? { x: u.u, y: u.v } : q));
+      actions.applyEdit(eg.ue, { points: eg.tg.pointsToBase(pts) }, { live: true });
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      actions.commit();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const penDelete = (e, i) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const eg = editGeo(live.current);
+    if (!eg) return;
+    const pts = (eg.tg.mask.points || []).filter((_, j) => j !== i);
+    actions.applyEdit(eg.ue, { points: eg.tg.pointsToBase(pts) });
   };
 
   const toCanvas = (e) => {
@@ -271,15 +381,30 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
   return (
     <section className="preview">
       <div className="stage">
-        <canvas ref={canvasRef} width={pw} height={ph} onPointerDown={(e) => startDrag(e, 'move')} />
+        <canvas ref={canvasRef} width={pw} height={ph} onPointerDown={(e) => { if (!penAdd(e)) startDrag(e, 'move'); }}
+          className={editRegion?.kind === 'pen' ? 'pen-mode' : ''} />
         <div ref={boxRef} className="sel-box" onPointerDown={(e) => startDrag(e, 'move')}>
           {['tl', 'tr', 'bl', 'br'].map((c) => <span key={c} className={`h ${c}`} onPointerDown={(e) => startDrag(e, 'scale')} />)}
           <span className="h rot" onPointerDown={(e) => startDrag(e, 'rotate')} title="Rotate" />
         </div>
-        <div ref={regionRef} className="region-box" onPointerDown={(e) => startRegionDrag(e, 'move')} title="Drag to move, corners to resize">
-          <span className="region-label">remove</span>
-          {['tl', 'tr', 'bl', 'br'].map((c) => <span key={c} className={`h ${c}`} onPointerDown={(e) => startRegionDrag(e, c === 'tl' ? 'lt' : c === 'tr' ? 'rt' : c === 'bl' ? 'lb' : 'rb')} />)}
+        <div ref={regionRef} className="region-box" onPointerDown={(e) => startEditDrag(e, 'move')} title="Drag to move, corners to resize">
+          <span className="region-label" />
+          {['tl', 'tr', 'bl', 'br'].map((c) => <span key={c} className={`h ${c}`} onPointerDown={(e) => startEditDrag(e, 'corner')} />)}
+          <span className="h rot" onPointerDown={(e) => startEditDrag(e, 'rotate')} title="Rotate" />
         </div>
+        {overlay && (
+          <svg className="edit-overlay" style={{ left: overlay.left, top: overlay.top, width: overlay.width, height: overlay.height }}
+            viewBox={`0 0 ${pw} ${ph}`} preserveAspectRatio="none">
+            {overlay.path && <polyline className="track-path" points={overlay.path.map((q) => `${q.x},${q.y}`).join(' ')} />}
+            {overlay.path && overlay.path.filter((q) => q.lost).map((q, i) => <circle key={`l${i}`} className="track-lost" cx={q.x} cy={q.y} r={3} />)}
+            {overlay.now && <circle className="track-now" cx={overlay.now.x} cy={overlay.now.y} r={6} />}
+            {overlay.pen && overlay.pen.length > 1 && <polygon className="pen-shape" points={overlay.pen.map((q) => `${q.x},${q.y}`).join(' ')} />}
+            {overlay.pen && overlay.pen.map((q, i) => (
+              <circle key={i} className={`pen-pt ${i === 0 ? 'first' : ''}`} cx={q.x} cy={q.y} r={7}
+                onPointerDown={(e) => penDrag(e, i)} onDoubleClick={(e) => penDelete(e, i)} />
+            ))}
+          </svg>
+        )}
         {!project.tracks.main.length && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
         {glError && <div className="stage-empty error">{glError}</div>}
         {hoverState && !playing && <div className="preview-badge">Preview</div>}

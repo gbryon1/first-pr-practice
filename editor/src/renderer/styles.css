@@ -225,3 +225,29 @@ button.on { color: #fbbf24; }
 .anim-chip.active { border-color: var(--accent); color: var(--accent); }
 .anim-chip:hover { border-color: #fbbf24; }
 .preview-badge { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(251,191,36,.95); color: #1c1917; font-size: 11px; font-weight: 700; padding: 2px 10px; border-radius: 10px; pointer-events: none; letter-spacing: .5px; text-transform: uppercase; }
+
+/* tracking & masks */
+.region-box[data-kind="track"] { border-color: #22d3ee; background: rgba(34,211,238,.08); }
+.region-box[data-kind="track"] .h, .region-box[data-kind="track"] .region-label { background: #22d3ee; color: #22d3ee; }
+.region-box[data-kind="track"] .region-label { background: none; }
+.region-box[data-kind="mask"] { border-color: #f472b6; background: rgba(244,114,182,.06); border-style: solid; }
+.region-box[data-kind="mask"] .h { background: #f472b6; }
+.region-box[data-kind="mask"] .region-label { color: #f472b6; }
+.region-box .h.rot { display: none; left: 50%; top: -28px; margin-left: -6px; border-radius: 50%; cursor: grab; }
+.region-box[data-kind="mask"] .h.rot { display: block; }
+.edit-overlay { position: absolute; pointer-events: none; overflow: visible; z-index: 6; }
+.track-path { fill: none; stroke: #22d3ee; stroke-width: 2; stroke-dasharray: 4 3; opacity: .85; }
+.track-lost { fill: #f87171; }
+.track-now { fill: none; stroke: #22d3ee; stroke-width: 2.5; }
+.pen-shape { fill: rgba(244,114,182,.15); stroke: #f472b6; stroke-width: 2; }
+.pen-pt { fill: #fff; stroke: #f472b6; stroke-width: 2.5; pointer-events: all; cursor: move; }
+.pen-pt.first { fill: #f472b6; }
+.stage canvas.pen-mode { cursor: crosshair; }
+
+.steps { margin: 4px 0 10px; padding-left: 18px; color: var(--dim); line-height: 1.5; font-size: 12px; }
+.track-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.track-actions button { font-size: 12px; white-space: normal; text-align: left; }
+.follow-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.dim.small { font-size: 12px; margin: 6px 0; }
+.mask-grid { grid-template-columns: repeat(4, 1fr); }
+.clip .clip-label em.trk { color: #22d3ee; }

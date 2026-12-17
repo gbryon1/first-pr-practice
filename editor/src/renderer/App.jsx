@@ -7,6 +7,9 @@ import {
 } from './lib/project.js';
 import { setKeyframe, removeKeyframe, keyframeAt, transformAt } from './lib/animate.js';
 import { slimProject, exportProject } from './lib/exporter.js';
+import { trackedPoint, MASK_KEYS } from './lib/scene.js';
+import { trackAt } from './lib/track.js';
+import { localTime, maskBaseAt } from './lib/uvedit.js';
 import TopBar from './components/TopBar.jsx';
 import LeftPanel from './components/LeftPanel.jsx';
 import Preview from './components/Preview.jsx';
@@ -66,9 +69,9 @@ export default function App() {
   }, []);
 
   /** Runs a long job with a progress bar. */
-  const withTask = useCallback(async (label, fn) => {
+  const withTask = useCallback(async (label, fn, cancel) => {
     const id = uid('task');
-    setTask({ id, label, progress: 0 });
+    setTask({ id, label, progress: 0, cancel });
     try { return await fn(id); } catch (e) {
       notify(`${label} failed: ${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 300)}`);
       return null;
@@ -442,17 +445,167 @@ export default function App() {
       const c = findClip(p, clipId).clip;
       c.removals = [...(c.removals || []), { id: uid('rm'), x: 0.74, y: 0.04, w: 0.22, h: 0.12, mode: 'fill', feather: 0.06 }];
     });
-    setEditRegion({ clipId, index: n });
+    setEditRegion({ clipId, kind: 'removal', index: n });
   }, [update]);
 
   useEffect(() => { if (editRegion && editRegion.clipId !== selectedId) setEditRegion(null); }, [selectedId, editRegion]);
+
+  // ---------------------------------------------------------------- on-canvas boxes, masks, motion tracking
+  const writeMask = (p, c, values) => {
+    const lt = localTime(p, c, timeRef.current);
+    for (const [k, v] of Object.entries(values)) {
+      if (MASK_KEYS.includes(k) && c.maskKeyframes?.[k]?.length) {
+        const proxy = { keyframes: c.maskKeyframes };
+        setKeyframe(proxy, k, lt, v);
+        c.maskKeyframes = proxy.keyframes;
+      } else c.mask = { ...c.mask, [k]: v };
+    }
+  };
+
+  /** Applies an edit made on the canvas (see lib/uvedit.js). */
+  const applyEdit = useCallback((ue, patch, opts) => update((p) => {
+    const f = findClip(p, ue.clipId);
+    if (!f) return;
+    const c = f.clip;
+    if (patch.trackBox) c.trackBox = { ...c.trackBox, ...patch.trackBox };
+    if (patch.removal) {
+      const { index, ...r } = patch.removal;
+      if (c.removals?.[index]) Object.assign(c.removals[index], r);
+    }
+    if (patch.mask) writeMask(p, c, patch.mask);
+    if (patch.points) c.mask = { ...c.mask, points: patch.points };
+  }, opts), [update]);
+
+  const setMaskProps = useCallback((id, props, opts) => applyEdit({ clipId: id, kind: 'mask' }, { mask: props }, opts), [applyEdit]);
+
+  const toggleMaskKeyframe = useCallback((id, prop) => update((p) => {
+    const f = findClip(p, id);
+    if (!f) return;
+    const c = f.clip;
+    const lt = localTime(p, c, timeRef.current);
+    const proxy = { keyframes: c.maskKeyframes || {} };
+    if (proxy.keyframes[prop] && keyframeAt(proxy.keyframes[prop], lt) >= 0) removeKeyframe(proxy, prop, lt);
+    else setKeyframe(proxy, prop, lt, maskBaseAt(c, prop, lt));
+    c.maskKeyframes = proxy.keyframes;
+  }), [update]);
+
+  const trackNow = (c) => (c.track ? trackAt(c.track, c.in + localTime(projectRef.current, c, timeRef.current) * (c.speed || 1)) : null);
+
+  /** Shows the tracking box on the clip, ready to be placed over the object. */
+  const placeTrackBox = useCallback((clipId) => {
+    const f = findClip(projectRef.current, clipId);
+    if (!f) return;
+    const p = trackNow(f.clip);
+    update((pr) => {
+      const c = findClip(pr, clipId).clip;
+      c.trackBox = p ? { x: p.x, y: p.y, w: (c.track.w || 0.2) * p.s, h: (c.track.h || 0.2) * p.s } : (c.trackBox || { x: 0.5, y: 0.5, w: 0.2, h: 0.25 });
+    });
+    setEditRegion({ clipId, kind: 'track' });
+  }, [update]);
+
+  const runTracking = useCallback(async (clipId) => {
+    const p0 = projectRef.current;
+    const f = findClip(p0, clipId);
+    if (!f || !f.clip.trackBox) return;
+    const c = f.clip;
+    const media = p0.media.find((m) => m.id === c.mediaId);
+    if (!media || media.type !== 'video') { notify('Tracking needs a video clip.'); return; }
+    const t0 = c.in + localTime(p0, c, timeRef.current) * (c.speed || 1);
+    const { thumb, strip, wave, ...slim } = media;
+    setEditRegion(null);
+    const track = await withTask('Tracking', (taskId) => window.api.trackObject({
+      media: slim, tin: c.in, tout: c.out, t0, box: c.trackBox, taskId,
+    }), () => window.api.cancelTracking());
+    if (!track) return;
+    update((pr) => { const g = findClip(pr, clipId); if (g) g.clip.track = track; });
+    notify(track.lostFrames ? `Tracked. The object was hidden or lost in ${track.lostFrames} frames; the track holds still there.` : 'Tracked the object through the whole clip.');
+  }, [update, withTask, notify]);
+
+  const deleteTrack = useCallback((clipId) => update((p) => {
+    const f = findClip(p, clipId);
+    if (!f) return;
+    delete f.clip.track;
+    if (f.clip.mask) f.clip.mask = { ...f.clip.mask, follow: false };
+    (f.clip.removals || []).forEach((r) => { r.follow = false; });
+    for (const tr of ['overlay', 'text']) {
+      for (const c of p.tracks[tr]) if (c.follow && c.follow.clipId === clipId) delete c.follow;
+    }
+  }), [update]);
+
+  /** Makes the clip's own mask or a removal area move with its tracked object. */
+  const followOwn = useCallback((clipId, what, on) => update((p) => {
+    const c = findClip(p, clipId)?.clip;
+    if (!c) return;
+    const lt = localTime(p, c, timeRef.current);
+    const ref = c.track ? trackAt(c.track, c.in + lt * (c.speed || 1)) : null;
+    const set = (o) => ({ ...o, follow: !!on && !!ref, followRef: on && ref ? { x: ref.x, y: ref.y, s: ref.s } : o.followRef });
+    if (what === 'mask') c.mask = set(c.mask);
+    else if (c.removals?.[what]) c.removals[what] = set(c.removals[what]);
+  }), [update]);
+
+  /** Blur / pixelate / fill area that sits on the tracked object and follows it. */
+  const coverObject = useCallback((clipId, mode) => {
+    const c = findClip(projectRef.current, clipId)?.clip;
+    const p = c && trackNow(c);
+    if (!p) return;
+    if ((c.removals || []).length >= 4) { notify('A clip can have up to 4 areas.'); return; }
+    update((pr) => {
+      const cc = findClip(pr, clipId).clip;
+      const w = Math.min(1, (cc.track.w || 0.2) * p.s * 1.15);
+      const h = Math.min(1, (cc.track.h || 0.2) * p.s * 1.15);
+      cc.removals = [...(cc.removals || []), {
+        id: uid('rm'), x: p.x - w / 2, y: p.y - h / 2, w, h, mode, feather: 0.15, follow: true, followRef: { x: p.x, y: p.y, s: p.s },
+      }];
+    });
+  }, [update, notify]);
+
+  /** Links a layer (overlay / text / sticker) to an object tracked in another clip, keeping where it is now. */
+  const setFollow = useCallback((layerId, targetId, scale = true) => update((p) => {
+    const f = findClip(p, layerId);
+    if (!f) return;
+    const c = f.clip;
+    const t = timeRef.current;
+    const lt = localTime(p, c, t);
+    if (!targetId) {
+      const q = c.follow && trackedPoint(p, c.follow.clipId, t);
+      if (q) c.transform = { ...c.transform, x: q.x + c.follow.dx, y: q.y + c.follow.dy };
+      delete c.follow;
+      return;
+    }
+    const q = trackedPoint(p, targetId, t);
+    if (!q) return;
+    const tf = transformAt(c, lt);
+    c.follow = { clipId: targetId, dx: tf.x - q.x, dy: tf.y - q.y, scale, s0: q.s };
+  }), [update]);
+
+  /** Adds a text or an emoji sticker that rides on the tracked object. */
+  const addFollower = useCallback((clipId, kind) => {
+    const p0 = projectRef.current;
+    const t = timeRef.current;
+    const q = trackedPoint(p0, clipId, t);
+    const f = findClip(p0, clipId);
+    if (!q || !f) return;
+    const end = clipStart(p0, clipId) + freeDuration(f.track, f.clip);
+    const c = kind === 'sticker' ? makeSticker('😎', t, p0) : makeTextClip(t, 'Title', p0, { text: 'Look!' });
+    c.duration = Math.max(0.5, Math.min(end - t, kind === 'sticker' ? 30 : 5));
+    const dy = kind === 'sticker' ? 0 : -Math.max(0.08, (f.clip.track.h || 0.2) * q.s * 0.75);
+    c.transform = { ...c.transform, x: q.x, y: q.y + dy };
+    if (kind === 'sticker') {
+      c.style = { ...c.style, fontSize: Math.max(60, Math.round((f.clip.track.h || 0.2) * q.s * 1080 * 1.1)) };
+      c.anim = { in: { type: 'pop', duration: 0.3 }, out: null, loop: null };
+    }
+    c.follow = { clipId, dx: 0, dy, scale: true, s0: q.s };
+    update((p) => { p.tracks.text.push(c); });
+    setSelectedId(c.id);
+  }, [update]);
 
   const selected = selectedId ? findClip(project, selectedId) : null;
   const actions = {
     update, begin, commit, setProps, toggleKeyframe, setTransition, transitionAll, addEffect, applyFilter,
     runTool, restoreOriginal, addText, addSticker, addToTimeline, generateCaptions, removeCaptions, addRecording,
     setPlaying, setLeftTab, notify,
-    setEditRegion, setRegion, addRegion, setHover,
+    setEditRegion, setRegion, addRegion, setHover, applyEdit, setMaskProps, toggleMaskKeyframe,
+    placeTrackBox, runTracking, deleteTrack, followOwn, coverObject, setFollow, addFollower,
   };
 
   return (
@@ -489,6 +642,7 @@ export default function App() {
           <span>{task.stage || task.label}…</span>
           <div className="progress small"><div style={{ width: `${Math.round((task.progress || 0) * 100)}%` }} /></div>
           <span className="dim">{Math.round((task.progress || 0) * 100)}%</span>
+          {task.cancel && <button className="ghost small" onClick={task.cancel}>Cancel</button>}
         </div>
       )}
       {toast && <div className="toast">{toast}</div>}

@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('api', {
   runTool: (payload) => ipcRenderer.invoke('tool:run', payload),
   transcribe: (payload) => ipcRenderer.invoke('captions:transcribe', payload),
   listEncoders: () => ipcRenderer.invoke('encoders:list'),
+  trackObject: (payload) => ipcRenderer.invoke('track:run', payload),
+  cancelTracking: () => ipcRenderer.invoke('track:cancel'),
   exportBegin: (opts) => ipcRenderer.invoke('export:begin', opts),
   exportFrames: (requests) => ipcRenderer.invoke('export:frames', requests),
   exportWrite: (data) => ipcRenderer.invoke('export:write', data),

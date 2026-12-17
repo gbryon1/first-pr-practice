@@ -145,6 +145,14 @@ ipcMain.handle('captions:transcribe', async (e, { project, total, model, languag
 
 ipcMain.handle('encoders:list', () => ff.detectEncoders());
 
+let tracking = null;
+ipcMain.handle('track:run', async (e, { media, tin, tout, t0, box, taskId }) => {
+  if (tracking) tracking.cancel();
+  tracking = ff.trackObject({ info: media, tin, tout, t0, box }, progressTo(e.sender, taskId));
+  try { return await tracking.promise; } finally { tracking = null; }
+});
+ipcMain.handle('track:cancel', () => { if (tracking) tracking.cancel(); });
+
 // ------------------------------------------------------------------ export
 let job = null;
 

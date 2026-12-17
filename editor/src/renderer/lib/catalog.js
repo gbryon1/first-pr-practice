@@ -89,7 +89,7 @@ export const TRANSITIONS = [
 export const effectIndex = Object.fromEntries(EFFECTS.map((e, i) => [e.id, i]));
 export const transitionIndex = Object.fromEntries(TRANSITIONS.map((e, i) => [e.id, i]));
 
-export const MASKS = ['none', 'linear', 'mirror', 'circle', 'rect', 'heart', 'star'];
+export const MASKS = ['none', 'linear', 'mirror', 'circle', 'rect', 'heart', 'star', 'pen'];
 export const maskIndex = Object.fromEntries(MASKS.map((m, i) => [m, i]));
 
 export const STICKERS = ['😂', '😍', '🔥', '💯', '👍', '👏', '🎉', '❤️', '✨', '⭐', '💥', '😎', '🤯', '😱', '🥳', '😭',

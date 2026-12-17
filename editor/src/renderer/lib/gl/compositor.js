@@ -2,6 +2,7 @@
 // The same code renders the live preview and every exported frame.
 import { QUAD_VS, FULL_VS, LAYER_FS, EFFECT_FS, TRANSITION_FS, COMPOSITE_FS, COPY_FS, YUV_FS } from './shaders.js';
 import { effectIndex, transitionIndex, maskIndex } from '../catalog.js';
+import { placement } from '../geometry.js';
 
 const BLEND = { normal: 0, screen: 1, multiply: 2, overlay: 3, lighten: 4, darken: 5, add: 6, difference: 7, softlight: 8 };
 
@@ -163,24 +164,7 @@ export class Compositor {
   // ------------------------------------------------------------------ geometry
   /** Matrix mapping the unit quad to target pixels for a layer, plus its on-screen size. */
   placement(layer, sw, sh, W, H, fitOverride) {
-    const fit = fitOverride || layer.fit;
-    let bw = sw;
-    let bh = sh;
-    if (fit !== 'native') {
-      const k = fit === 'cover' ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh);
-      bw = sw * k;
-      bh = sh * k;
-    }
-    const sc = fitOverride ? 1 : layer.scale;
-    const w = bw * sc * (fitOverride ? 1 : layer.scaleX || 1);
-    const h = bh * sc;
-    const r = ((fitOverride ? 0 : layer.rotation) * Math.PI) / 180;
-    const cos = Math.cos(r);
-    const sin = Math.sin(r);
-    const cx = (fitOverride ? 0.5 : layer.x) * W;
-    const cy = (fitOverride ? 0.5 : layer.y) * H;
-    const a = cos * w; const b = sin * w; const c = -sin * h; const d = cos * h;
-    return { mat: new Float32Array([a, b, 0, c, d, 0, cx - 0.5 * (a + c), cy - 0.5 * (b + d), 1]), w: Math.abs(w), h: Math.abs(h) };
+    return placement(layer, sw, sh, W, H, fitOverride);
   }
 
   // ------------------------------------------------------------------ passes
@@ -226,6 +210,13 @@ export class Compositor {
       this.set1f('u_mrot', mk.rotation || 0);
       this.set1f('u_mfeather', mk.feather || 0.001);
       this.set1i('u_minv', mk.invert ? 1 : 0);
+      if (mk.type === 'pen') {
+        const pts = (mk.points || []).slice(0, 24);
+        const arr = new Float32Array(48);
+        pts.forEach((p, i) => { arr[i * 2] = p.x; arr[i * 2 + 1] = p.y; });
+        this.gl.uniform2fv(this.u('u_poly[0]'), arr);
+        this.set1i('u_polyN', pts.length);
+      }
     }
     const rm = (layer.removals || []).filter((r) => r.enabled !== false).slice(0, 4);
     this.set1i('u_rmCount', rm.length);

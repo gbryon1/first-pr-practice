@@ -3,6 +3,10 @@ import { DEFAULT_ADJUST, FONTS, FILTER_PRESETS, BLEND_MODES, clipDuration, fmtTi
 import { transformAt, keyframeAt, ANIM_IN, ANIM_OUT, ANIM_LOOP } from '../lib/animate.js';
 import { EFFECTS, MASKS } from '../lib/catalog.js';
 import HoverTile from './HoverTile.jsx';
+import { MASK_KEYS, maskAt } from '../lib/scene.js';
+import { trackAt } from '../lib/track.js';
+import { keyframeAt as kfAt } from '../lib/animate.js';
+import { layoutMain } from '../lib/project.js';
 
 function Slider({ label, value, min, max, step = 0.01, onChange, begin, commit, format = (v) => v, reset, kf }) {
   return (
@@ -78,6 +82,34 @@ function TransformSection({ clip, lt, actions, isText }) {
       <Slider kf={kf('rotation')} label="Rotation" value={tf.rotation} min={-180} max={180} step={1} onChange={set('rotation')} format={(v) => `${Math.round(v)}°`} {...sl} />
       <Slider kf={kf('opacity')} label="Opacity" value={tf.opacity} min={0} max={1} onChange={set('opacity')} format={pct} {...sl} />
       <p className="hint small">◆ adds a keyframe at the playhead. Once a property has keyframes, changing it at another time adds a new one, and the value animates between them.</p>
+    </Section>
+  );
+}
+
+
+/** "Follow a tracked object": lists clips that have a motion track. */
+function FollowSection({ project, clip, actions }) {
+  const sources = [...layoutMain(project).map((l) => l.clip), ...project.tracks.overlay]
+    .filter((c) => c.track && c.id !== clip.id);
+  const names = (c) => project.media.find((m) => m.id === c.mediaId)?.name || 'clip';
+  const fl = clip.follow;
+  return (
+    <Section title="Follow a tracked object">
+      {sources.length === 0 ? (
+        <p className="hint small">Track an object first: select a video clip, open its Tracking tab, draw a box around the object and press Track.</p>
+      ) : (
+        <>
+          <select value={fl?.clipId || ''} onChange={(e) => actions.setFollow(clip.id, e.target.value || null, fl?.scale ?? true)}>
+            <option value="">Don't follow</option>
+            {sources.map((c) => <option key={c.id} value={c.id}>Object tracked in {names(c)}</option>)}
+          </select>
+          {fl && (
+            <label className="check"><input type="checkbox" checked={!!fl.scale}
+              onChange={(e) => actions.setFollow(clip.id, fl.clipId, e.target.checked)} /> Grow and shrink with the object</label>
+          )}
+          <p className="hint small">It keeps its current position relative to the object. Drag it in the preview to change the offset.</p>
+        </>
+      )}
     </Section>
   );
 }
@@ -174,7 +206,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
   const sl = { begin, commit };
   const media = project.media.find((m) => m.id === clip.mediaId);
   const lt = Math.max(0, Math.min(freeDuration(track, clip), time - clipStart(project, clip.id)));
-  const tabList = { visual: ['Video', 'Animation', 'Effects', 'Adjust', 'Mask', 'Cutout', 'Remove', 'Tools'], text: ['Text', 'Position', 'Animation', 'Effects'], audio: ['Audio', 'Tools'] }[kind];
+  const tabList = { visual: ['Video', 'Animation', 'Effects', 'Adjust', 'Mask', 'Tracking', 'Cutout', 'Remove', 'Tools'], text: ['Text', 'Position', 'Animation', 'Effects'], audio: ['Audio', 'Tools'] }[kind];
   const tab = tabList.includes(tabs[kind]) ? tabs[kind] : tabList[0];
   const setTab = (t) => setTabs({ ...tabs, [kind]: t });
 
@@ -234,6 +266,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
           {tab === 'Position' && (
             <>
               <TransformSection clip={clip} lt={lt} actions={actions} isText />
+              <FollowSection project={project} clip={clip} actions={actions} />
               <Section title="Blend">
                 <select value={clip.blend || 'normal'} onChange={(e) => once((c) => { c.blend = e.target.value; })}>
                   {BLEND_MODES.map((b) => <option key={b} value={b}>{b}</option>)}
@@ -316,6 +349,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
         {tab === 'Video' && (
           <>
             <TransformSection clip={clip} lt={lt} actions={actions} />
+            {track === 'overlay' && <FollowSection project={project} clip={clip} actions={actions} />}
             <Section title="Frame">
               <div className="field"><span>Fit</span>
                 <Seg value={clip.fit || 'contain'} options={[['contain', 'Fit'], ['cover', 'Fill']]} onChange={(v) => once((c) => { c.fit = v; })} />
@@ -377,37 +411,153 @@ export default function Inspector({ project, selected, time, actions, editRegion
           </>
         )}
 
-        {tab === 'Mask' && (
-          <Section title="Shape">
-            <div className="mask-grid">
-              {MASKS.map((m) => <button key={m} className={mask.type === m ? 'active' : ''} onClick={() => once((c) => { c.mask = { ...c.mask, type: m }; })}>{m}</button>)}
-            </div>
-            {mask.type !== 'none' && (
-              <>
-                <Slider label="Center X" value={mask.x} min={0} max={1} onChange={setMask('x')} format={pct} {...sl} />
-                <Slider label="Center Y" value={mask.y} min={0} max={1} onChange={setMask('y')} format={pct} {...sl} />
-                {mask.type !== 'linear' && <Slider label="Width" value={mask.w} min={0.02} max={2} onChange={setMask('w')} format={pct} {...sl} />}
-                {mask.type !== 'linear' && <Slider label="Height" value={mask.h} min={0.02} max={2} onChange={setMask('h')} format={pct} {...sl} />}
-                <Slider label="Rotation" value={mask.rotation} min={-180} max={180} step={1} onChange={setMask('rotation')} format={(v) => `${v}°`} {...sl} />
-                <Slider label="Feather" value={mask.feather} min={0.001} max={0.6} onChange={setMask('feather')} format={pct} {...sl} />
-                <label className="check"><input type="checkbox" checked={mask.invert} onChange={(e) => once((c) => { c.mask = { ...c.mask, invert: e.target.checked }; })} /> Invert</label>
-              </>
-            )}
-          </Section>
-        )}
+        {tab === 'Mask' && (() => {
+          const eff = maskAt(clip, lt) || mask;
+          const editingMask = editRegion && editRegion.clipId === clip.id && (editRegion.kind === 'mask' || editRegion.kind === 'pen');
+          const mkf = (k) => {
+            const list = clip.maskKeyframes?.[k];
+            const on = list && kfAt(list, lt) >= 0;
+            return <button className={`kfbtn ${on ? 'on' : list?.length ? 'some' : ''}`} title={on ? 'Remove keyframe here' : 'Add keyframe at the playhead'} onClick={() => actions.toggleMaskKeyframe(clip.id, k)}>◆</button>;
+          };
+          const setM = (k) => (v) => actions.setMaskProps(clip.id, { [k]: v }, { live: true });
+          const base = (k) => (clip.maskKeyframes?.[k]?.length ? (maskAt({ ...clip, mask: { ...clip.mask, follow: false } }, lt)[k]) : mask[k]);
+          return (
+            <>
+              <Section title="Shape">
+                <div className="mask-grid">
+                  {MASKS.map((m) => (
+                    <button key={m} className={mask.type === m ? 'active' : ''} onClick={() => {
+                      once((c) => { c.mask = { ...c.mask, type: m, points: m === 'pen' ? (c.mask.points || []) : c.mask.points }; });
+                      if (m === 'none') actions.setEditRegion(null);
+                      else actions.setEditRegion({ clipId: clip.id, kind: m === 'pen' ? 'pen' : 'mask' });
+                    }}>{m === 'pen' ? '✎ pen' : m}</button>
+                  ))}
+                </div>
+                {mask.type !== 'none' && (
+                  <button className={`ghost wide ${editingMask ? 'on' : ''}`}
+                    onClick={() => actions.setEditRegion(editingMask ? null : { clipId: clip.id, kind: mask.type === 'pen' ? 'pen' : 'mask' })}>
+                    {editingMask ? '✓ Done editing in the preview' : '✥ Edit in the preview'}
+                  </button>
+                )}
+                {mask.type === 'pen' && (
+                  <>
+                    <p className="hint small">With editing on, click in the preview to add points (up to 24) around what you want to keep. Drag a point to move it; double-click it to delete it.</p>
+                    <div className="row">
+                      <span className="dim">{(mask.points || []).length} points</span>
+                      <div className="spacer" />
+                      <button className="ghost small" disabled={!(mask.points || []).length} onClick={() => once((c) => { c.mask = { ...c.mask, points: [] }; })}>Clear</button>
+                    </div>
+                  </>
+                )}
+              </Section>
+              {mask.type !== 'none' && (
+                <Section title="Adjust">
+                  {mask.type !== 'pen' && (
+                    <>
+                      <Slider kf={mkf('x')} label="Center X" value={base('x')} min={0} max={1} onChange={setM('x')} format={pct} {...sl} />
+                      <Slider kf={mkf('y')} label="Center Y" value={base('y')} min={0} max={1} onChange={setM('y')} format={pct} {...sl} />
+                      {mask.type !== 'linear' && <Slider kf={mkf('w')} label="Width" value={base('w')} min={0.02} max={2} onChange={setM('w')} format={pct} {...sl} />}
+                      {mask.type !== 'linear' && <Slider kf={mkf('h')} label="Height" value={base('h')} min={0.02} max={2} onChange={setM('h')} format={pct} {...sl} />}
+                      <Slider kf={mkf('rotation')} label="Rotation" value={base('rotation')} min={-180} max={180} step={1} onChange={setM('rotation')} format={(v) => `${Math.round(v)}°`} {...sl} />
+                    </>
+                  )}
+                  <Slider kf={mkf('feather')} label="Feather" value={base('feather')} min={0.001} max={0.6} onChange={setM('feather')} format={pct} {...sl} />
+                  <label className="check"><input type="checkbox" checked={mask.invert} onChange={(e) => once((c) => { c.mask = { ...c.mask, invert: e.target.checked }; })} /> Invert (keep the outside)</label>
+                  {mask.type !== 'pen' && <p className="hint small">◆ animates the mask: set it at one time, move the playhead, change it again.</p>}
+                </Section>
+              )}
+              {mask.type !== 'none' && (
+                <Section title="Motion tracking">
+                  {clip.track ? (
+                    <label className="check"><input type="checkbox" checked={!!mask.follow} onChange={(e) => actions.followOwn(clip.id, 'mask', e.target.checked)} /> Mask follows the tracked object</label>
+                  ) : <p className="hint small">Track an object in the Tracking tab and the mask can follow it.</p>}
+                  {eff && mask.follow && <p className="hint small">It keeps its position relative to the object; drag it in the preview to adjust.</p>}
+                </Section>
+              )}
+            </>
+          );
+        })()}
+
+        {tab === 'Tracking' && (() => {
+          const isVideo = media?.type === 'video';
+          const tr = clip.track;
+          const placing = editRegion && editRegion.clipId === clip.id && editRegion.kind === 'track';
+          const now = tr ? trackAt(tr, clip.in + lt * (clip.speed || 1)) : null;
+          const followers = [...project.tracks.overlay, ...project.tracks.text].filter((c) => c.follow?.clipId === clip.id).length;
+          if (!isVideo) return <p className="hint">Motion tracking works on video clips.</p>;
+          return (
+            <>
+              <Section title="Motion tracking">
+                {!tr && !placing && (
+                  <p className="hint small">Follow a moving object (a face, a car, a ball) through this clip, then make text, stickers, blur or a mask stick to it.</p>
+                )}
+                {placing ? (
+                  <>
+                    <ol className="steps">
+                      <li>Move the playhead to a frame where the object is clearly visible.</li>
+                      <li>Drag the blue box over the object and resize it to fit snugly.</li>
+                      <li>Press <b>Track</b>. It follows the object forwards and backwards through the clip.</li>
+                    </ol>
+                    <div className="row">
+                      <button className="primary" onClick={() => actions.runTracking(clip.id)}>Track</button>
+                      <button className="ghost" onClick={() => actions.setEditRegion(null)}>Cancel</button>
+                    </div>
+                  </>
+                ) : (
+                  <button className={tr ? 'ghost wide' : 'primary wide'} onClick={() => actions.placeTrackBox(clip.id)}>{tr ? '↻ Track again' : '⌖ Track an object'}</button>
+                )}
+                {tr && !placing && (
+                  <>
+                    <p className="dim small">
+                      Tracked {(tr.points.at(-1).t - tr.points[0].t).toFixed(1)}s · {tr.points.length} frames
+                      {tr.lostFrames ? ` · hidden in ${tr.lostFrames}` : ''}{now ? ` · confidence here ${Math.round((now.c || 0) * 100)}%` : ''}
+                    </p>
+                    <div className="row">
+                      <button className={`ghost small ${editRegion?.kind === 'trackview' && editRegion.clipId === clip.id ? 'on' : ''}`}
+                        onClick={() => actions.setEditRegion(editRegion?.kind === 'trackview' ? null : { clipId: clip.id, kind: 'trackview' })}>Show path</button>
+                      <div className="spacer" />
+                      <button className="ghost small" onClick={() => actions.deleteTrack(clip.id)}>Delete track</button>
+                    </div>
+                  </>
+                )}
+              </Section>
+              {tr && (
+                <Section title="Stick to the object">
+                  <div className="track-actions">
+                    <button className="ghost" onClick={() => actions.coverObject(clip.id, 'blur')}>🌫 Blur it</button>
+                    <button className="ghost" onClick={() => actions.coverObject(clip.id, 'pixelate')}>▦ Pixelate it</button>
+                    <button className="ghost" onClick={() => actions.addFollower(clip.id, 'sticker')}>😎 Cover with a sticker</button>
+                    <button className="ghost" onClick={() => actions.addFollower(clip.id, 'text')}>T Add a label above it</button>
+                  </div>
+                  {(clip.removals || []).length > 0 && (
+                    <div className="follow-list">
+                      {clip.removals.map((r, i) => (
+                        <label key={r.id} className="check"><input type="checkbox" checked={!!r.follow} onChange={(e) => actions.followOwn(clip.id, i, e.target.checked)} /> Remove area {i + 1} ({r.mode}) follows</label>
+                      ))}
+                    </div>
+                  )}
+                  {mask.type !== 'none' && (
+                    <label className="check"><input type="checkbox" checked={!!mask.follow} onChange={(e) => actions.followOwn(clip.id, 'mask', e.target.checked)} /> Mask follows</label>
+                  )}
+                  <p className="hint small">{followers ? `${followers} text / sticker / overlay layer${followers > 1 ? 's' : ''} follow this object. ` : ''}Any text, sticker or overlay can follow it too: select it and pick this clip under “Follow a tracked object”.</p>
+                </Section>
+              )}
+            </>
+          );
+        })()}
 
         {tab === 'Remove' && (
           <Section title="Logo & object remover">
             <p className="hint small">Hide a fixed logo, timestamp, burned-in text or small object in footage you own or have rights to. Add an area, drag it over the spot in the preview, and pick how to hide it.</p>
             {(clip.removals || []).map((r, i) => {
-              const editing = editRegion && editRegion.clipId === clip.id && editRegion.index === i;
+              const editing = editRegion && editRegion.clipId === clip.id && (editRegion.kind || 'removal') === 'removal' && editRegion.index === i;
               const setR = (k) => (v) => actions.setRegion(clip.id, i, { [k]: v }, { live: true });
               return (
                 <div className={`fx-item ${editing ? 'editing' : ''}`} key={r.id}>
                   <div className="fx-head">
                     <label><input type="checkbox" checked={r.enabled !== false} onChange={(e) => once((c) => { c.removals[i].enabled = e.target.checked; })} /> Area {i + 1}</label>
                     <span>
-                      <button className={`ghost small ${editing ? 'on' : ''}`} onClick={() => actions.setEditRegion(editing ? null : { clipId: clip.id, index: i })}>{editing ? 'Done' : 'Move'}</button>
+                      <button className={`ghost small ${editing ? 'on' : ''}`} onClick={() => actions.setEditRegion(editing ? null : { clipId: clip.id, kind: 'removal', index: i })}>{editing ? 'Done' : 'Move'}</button>
                       <button className="ghost small" onClick={() => { actions.setEditRegion(null); once((c) => { c.removals.splice(i, 1); }); }}>✕</button>
                     </span>
                   </div>
@@ -417,6 +567,7 @@ export default function Inspector({ project, selected, time, actions, editRegion
                   <Slider label="Width" value={r.w} min={0.01} max={1} onChange={setR('w')} format={pct} {...sl} />
                   <Slider label="Height" value={r.h} min={0.01} max={1} onChange={setR('h')} format={pct} {...sl} />
                   <Slider label="Edge softness" value={r.feather ?? 0.06} min={0} max={0.5} onChange={setR('feather')} format={pct} {...sl} />
+                  {clip.track && <label className="check"><input type="checkbox" checked={!!r.follow} onChange={(e) => actions.followOwn(clip.id, i, e.target.checked)} /> Follow the tracked object</label>}
                 </div>
               );
             })}

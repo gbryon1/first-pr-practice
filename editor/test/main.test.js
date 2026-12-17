@@ -147,3 +147,24 @@ test('captions: transcription output is split into short timed lines (fake model
   assert.strictEqual(split.length, 2);
   assert.ok(Math.abs(split[1].end - 4) < 1e-9);
 });
+
+test('motion tracking follows a moving object forwards and backwards through a real video', async () => {
+  // A colour-bar card moving along a curve over a static noise background.
+  run('-f', 'lavfi', '-i', 'nullsrc=s=640x360,geq=lum=random(1)*255:cb=128:cr=128', '-frames:v', '1', f('noise.png'));
+  run('-loop', '1', '-i', f('noise.png'), '-f', 'lavfi', '-i', 'smptebars=s=80x80:r=30', '-filter_complex',
+    "[0][1]overlay=x='60+100*t':y='140+60*sin(2*t)':shortest=1,format=yuv420p", '-t', '4', '-r', '30', '-c:v', 'libx264', '-crf', '12', f('moving.mp4'));
+  const info = await ff.probeMedia(f('moving.mp4'));
+  const truth = (t) => ({ x: (60 + 100 * t + 40) / 640, y: (140 + 60 * Math.sin(2 * t) + 40) / 360 });
+  const t0 = 2;
+  const job = ff.trackObject({ info, tin: 0, tout: 4, t0, box: { ...truth(t0), w: 80 / 640, h: 80 / 360 } }, () => {});
+  const track = await job.promise;
+  assert.ok(track.points.length > 100, `points: ${track.points.length}`);
+  assert.ok(track.points[0].t < 0.1 && track.points.at(-1).t > 3.8, 'covers the whole clip in both directions');
+  let max = 0;
+  for (const p of track.points) {
+    const g = truth(p.t);
+    max = Math.max(max, Math.hypot((p.x - g.x) * 640, (p.y - g.y) * 360));
+  }
+  assert.ok(max < 4, `max tracking error ${max.toFixed(2)} px`);
+  assert.strictEqual(track.lostFrames, 0);
+});
