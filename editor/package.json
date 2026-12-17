@@ -41,8 +41,8 @@
       "dist/**",
       "electron/**",
       "package.json",
-      "!**/*.map",
-      "build/icon.png"
+      "build/icon.png",
+      "!**/*.map"
     ],
     "mac": {
       "target": [
@@ -61,18 +61,6 @@
       ],
       "category": "public.app-category.video",
       "icon": "build/icon.png",
-      "files": [
-        "!node_modules/onnxruntime-web/**",
-        "!node_modules/onnxruntime-node/bin/**/*providers_cuda*",
-        "!node_modules/onnxruntime-node/bin/**/*providers_tensorrt*",
-        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
-        "!node_modules/ffprobe-static/bin/linux/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/win32/**",
-        "!node_modules/ffprobe-static/bin/win32/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/x64/**",
-        "!node_modules/ffprobe-static/bin/darwin/x64/**",
-        "!node_modules/ffprobe-static/bin/darwin/ia32/**"
-      ],
       "extendInfo": {
         "NSMicrophoneUsageDescription": "ClipForge records voiceovers from your microphone."
       }
@@ -82,19 +70,7 @@
         "nsis",
         "portable"
       ],
-      "icon": "build/icon.png",
-      "files": [
-        "!node_modules/onnxruntime-web/**",
-        "!node_modules/onnxruntime-node/bin/**/*providers_cuda*",
-        "!node_modules/onnxruntime-node/bin/**/*providers_tensorrt*",
-        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
-        "!node_modules/ffprobe-static/bin/darwin/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
-        "!node_modules/ffprobe-static/bin/linux/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
-        "!node_modules/ffprobe-static/bin/win32/arm64/**",
-        "!node_modules/ffprobe-static/bin/win32/ia32/**"
-      ]
+      "icon": "build/icon.png"
     },
     "nsis": {
       "oneClick": false,
@@ -113,23 +89,12 @@
       ],
       "category": "AudioVideo",
       "icon": "build/icon.png",
-      "files": [
-        "!node_modules/onnxruntime-web/**",
-        "!node_modules/onnxruntime-node/bin/**/*providers_cuda*",
-        "!node_modules/onnxruntime-node/bin/**/*providers_tensorrt*",
-        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
-        "!node_modules/ffprobe-static/bin/darwin/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/win32/**",
-        "!node_modules/ffprobe-static/bin/win32/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/linux/arm64/**",
-        "!node_modules/ffprobe-static/bin/linux/arm64/**",
-        "!node_modules/ffprobe-static/bin/linux/ia32/**"
-      ],
       "maintainer": "ClipForge",
       "synopsis": "Local desktop video editor"
     },
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
-    "publish": null
+    "publish": null,
+    "afterPack": "build/afterPack.js"
   },
   "author": {
     "name": "ClipForge"
