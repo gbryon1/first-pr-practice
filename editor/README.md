@@ -43,9 +43,18 @@ Built from scratch with Electron, React, WebGL2 and FFmpeg.
 
 **Export**: H.264 or H.265 MP4, 480p to 4K, 24–60 fps, three quality levels, hardware encoding (NVIDIA NVENC, Apple VideoToolbox, Intel Quick Sync, AMD AMF) when your machine supports it.
 
+## Web version
+
+The same editor also runs in a browser (Chrome or Edge). `npm run build` produces `editor/dist/`, a static site:
+when there is no desktop main process, `src/renderer/web/webapi.js` stands in for it. Imported files are kept in
+the browser's IndexedDB, thumbnails and waveforms are made in the page, motion tracking runs in a Web Worker, and
+export uses WebCodecs + mp4-muxer. Features that need FFmpeg or local AI models (reverse, stabilize, noise
+reduction, voice changer, auto-captions, background removal, microphone recording) say they are available in the
+desktop app.
+
 ## Install (desktop app)
 
-The Windows installer is built automatically by GitHub Actions for every push (see `.github/workflows/desktop-build.yml`) and kept for 7 days.
+The Windows installer is built by GitHub Actions when the **Build ClipForge desktop app** workflow is run from the Actions tab (see `.github/workflows/desktop-build.yml`), and kept for 7 days.
 Open the repository's **Actions** tab, choose the latest **Build ClipForge desktop app** run, and download:
 
 | System | File | How to open |

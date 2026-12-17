@@ -251,3 +251,5 @@ button.on { color: #fbbf24; }
 .dim.small { font-size: 12px; margin: 6px 0; }
 .mask-grid { grid-template-columns: repeat(4, 1fr); }
 .clip .clip-label em.trk { color: #22d3ee; }
+.small-modal { width: 380px; }
+.web-note { background: rgba(251,191,36,.1); border: 1px solid rgba(251,191,36,.35); border-radius: 6px; padding: 8px 10px; color: #fcd34d; }

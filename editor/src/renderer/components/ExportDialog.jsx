@@ -58,18 +58,19 @@ export default function ExportDialog({ project, onClose }) {
             </div>
             <div className="row">
               <div className="field"><span>Format</span>
-                <select value={codec} onChange={(e) => setCodec(e.target.value)}>
+                <select value={codec} onChange={(e) => setCodec(e.target.value)} disabled={!!window.api.isWeb}>
                   <option value="h264">H.264 MP4 (plays everywhere)</option>
                   <option value="hevc">H.265 / HEVC MP4 (smaller)</option>
                 </select>
               </div>
-              <div className="field"><span>Encoder</span>
+              {!window.api.isWeb && <div className="field"><span>Encoder</span>
                 <select value={hw} onChange={(e) => setHw(e.target.value)}>
                   {encoders.filter((e) => codec === 'h264' || e.id === 'none' || e.hevc).map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
                 </select>
-              </div>
+              </div>}
             </div>
             <p className="dim">{ow}×{oh} · {fps} fps · {fmtTime(total)}{encoders.length > 1 ? ' · hardware encoding available' : ''}</p>
+            {window.api.isWeb && <p className="hint small">Web version: the video is made in your browser (Chrome or Edge) and saved as an MP4 download.</p>}
             <div className="modal-actions">
               <button className="ghost" onClick={onClose}>Cancel</button>
               <button className="primary" onClick={start}>Export</button>
@@ -88,9 +89,9 @@ export default function ExportDialog({ project, onClose }) {
         )}
         {state.phase === 'done' && (
           <>
-            <p>✅ Exported in {state.seconds?.toFixed(1)}s to <code>{state.outPath}</code></p>
+            <p>✅ Exported in {state.seconds?.toFixed(1)}s{window.api.isWeb ? ' and saved as ' : ' to '}<code>{state.outPath}</code></p>
             <div className="modal-actions">
-              <button className="ghost" onClick={() => window.api.showItem(state.outPath)}>Show in folder</button>
+              {!window.api.isWeb && <button className="ghost" onClick={() => window.api.showItem(state.outPath)}>Show in folder</button>}
               <button className="primary" onClick={onClose}>Done</button>
             </div>
           </>

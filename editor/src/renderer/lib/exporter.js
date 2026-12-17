@@ -17,6 +17,10 @@ export const slimProject = (project) => ({
  * @param {{ cancelled: boolean }} control  set control.cancelled = true to stop
  */
 export async function exportProject(project, opts, onProgress, control = {}) {
+  if (window.api.isWeb) {
+    const { exportWeb } = await import('../web/webExport.js');
+    return exportWeb(project, opts, onProgress, control);
+  }
   const { width: W, height: H, fps } = opts;
   const total = mainDuration(project);
   if (total <= 0) throw new Error('The main track is empty: add a clip before exporting.');

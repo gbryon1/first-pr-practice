@@ -1,10 +1,9 @@
 name: Build ClipForge desktop app
 
+# Run by hand (Actions tab -> Build ClipForge desktop app -> Run workflow) when a desktop release is wanted.
+# Day-to-day changes are reviewed in the web version instead.
 on:
   workflow_dispatch:
-  push:
-    branches: [main, 'claude/**']
-    paths: ['editor/**', '.github/workflows/desktop-build.yml']
 
 jobs:
   build:

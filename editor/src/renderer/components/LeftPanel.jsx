@@ -262,6 +262,7 @@ export default function LeftPanel({ project, busy, onImport, onFiles, selected, 
 
         {tab === 'Captions' && (
           <div className="panel-body">
+            {window.api.isWeb && <p className="hint web-note">Auto-captions run on your computer in the desktop app. In the web version you can add caption-style text from the Text tab.</p>}
             <p className="hint">Transcribes the speech in your timeline with Whisper, running on this computer. The first run downloads the speech model once; after that it works offline.</p>
             <div className="field"><span>Model</span>
               <select value={cap.model} onChange={(e) => setCap({ ...cap, model: e.target.value })}>

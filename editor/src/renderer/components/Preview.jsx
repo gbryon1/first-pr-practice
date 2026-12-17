@@ -422,8 +422,8 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
             ))}
           </svg>
         )}
-        {!project.tracks.main.length && !hover && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
-        {glError && <div className="stage-empty error">{glError}</div>}
+        {!project.tracks.main.length && !hover && !glError && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
+        {glError && <div className="stage-empty error">Video preview needs WebGL 2, which this browser has turned off. Try Chrome or Edge with hardware acceleration on.</div>}
         {hover && !playing && <div className="preview-badge">{hoverState ? 'Preview on your video' : 'Demo'}</div>}
       </div>
       <div className="transport">

@@ -35,6 +35,7 @@ export default function App() {
   const [zoom, setZoom] = useState(60);
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState(null);
+  const [ask, setAsk] = useState(null); // { message, ok, resolve } in-app confirmation
   const [busy, setBusy] = useState(false);
   const [leftTab, setLeftTab] = useState('Media');
   const [task, setTask] = useState(null); // { id, label, progress }
@@ -379,9 +380,9 @@ export default function App() {
     if (p) { reset(migrate(p)); setSelectedId(null); setTime(0); setPlaying(false); }
   }, [reset]);
 
-  const newProj = useCallback(() => {
+  const newProj = useCallback(async () => {
     const p0 = projectRef.current;
-    if (p0.tracks.main.length && !window.confirm('Start a new project? Unsaved changes will be lost.')) return;
+    if (p0.tracks.main.length && !(await new Promise((resolve) => setAsk({ message: 'Start a new project? Unsaved changes will be lost.', ok: 'Start new', resolve })))) return;
     reset(newProject(p0.settings.aspect)); setSelectedId(null); setTime(0); setPlaying(false);
   }, [reset]);
 
@@ -646,6 +647,17 @@ export default function App() {
         </div>
       )}
       {toast && <div className="toast">{toast}</div>}
+      {ask && (
+        <div className="modal-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) { ask.resolve(false); setAsk(null); } }}>
+          <div className="modal small-modal">
+            <p>{ask.message}</p>
+            <div className="modal-actions">
+              <button className="ghost" onClick={() => { ask.resolve(false); setAsk(null); }}>Cancel</button>
+              <button className="primary" onClick={() => { ask.resolve(true); setAsk(null); }}>{ask.ok || 'OK'}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
