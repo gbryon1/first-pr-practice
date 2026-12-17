@@ -69,6 +69,8 @@ export function applyHover(project, hover, { time, selectedId }) {
     }
     case 'text':
     case 'sticker': {
+      // Nothing under the playhead to put it on: let the player show the demo clip instead.
+      if (!visualTarget(project, time, null)) return null;
       const c = hover.kind === 'text' ? makeTextClip(time, hover.preset, null) : makeSticker(hover.emoji, time, null);
       c.id = 'hover-text';
       c.row = 99;
@@ -106,34 +108,99 @@ export function loopTime(win, since, now) {
 const DW = 320;
 const DH = 180;
 
-function sampleScene(night) {
-  const c = document.createElement('canvas');
-  c.width = DW;
-  c.height = DH;
-  const g = c.getContext('2d');
-  const sky = g.createLinearGradient(0, 0, 0, DH);
-  if (night) { sky.addColorStop(0, '#1e1b4b'); sky.addColorStop(1, '#7c3aed'); } else { sky.addColorStop(0, '#38bdf8'); sky.addColorStop(1, '#fde68a'); }
+// The built-in demo clip: two animated scenes (a sunny landscape and a night city), drawn live so effects,
+// transitions and animations always have moving footage to show, even with nothing imported.
+const SW = 640;
+const SH = 360;
+const hash = (n) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
+
+function drawDay(g, t) {
+  const sky = g.createLinearGradient(0, 0, 0, SH);
+  sky.addColorStop(0, '#38bdf8');
+  sky.addColorStop(1, '#fde68a');
   g.fillStyle = sky;
-  g.fillRect(0, 0, DW, DH);
-  g.fillStyle = night ? '#f8fafc' : '#fb923c';
-  g.beginPath();
-  g.arc(night ? 250 : 230, 52, 24, 0, Math.PI * 2);
-  g.fill();
-  if (night) {
-    g.fillStyle = '#0f172a';
-    [[10, 80, 40], [55, 60, 30], [90, 95, 45], [140, 70, 35], [180, 50, 40], [225, 85, 30], [260, 65, 50]].forEach(([x, top, w]) => {
-      g.fillRect(x, top, w, DH - top);
-      g.fillStyle = '#fde047';
-      for (let y = top + 8; y < DH - 10; y += 14) for (let xx = x + 6; xx < x + w - 6; xx += 10) if ((xx * 7 + y) % 3) g.fillRect(xx, y, 4, 6);
-      g.fillStyle = '#0f172a';
-    });
-  } else {
-    g.fillStyle = '#15803d';
-    g.beginPath(); g.moveTo(0, 150); g.lineTo(80, 85); g.lineTo(150, 140); g.lineTo(220, 75); g.lineTo(320, 145); g.lineTo(320, 180); g.lineTo(0, 180); g.fill();
-    g.fillStyle = '#166534';
-    g.beginPath(); g.moveTo(0, 170); g.lineTo(120, 125); g.lineTo(260, 165); g.lineTo(320, 150); g.lineTo(320, 180); g.lineTo(0, 180); g.fill();
+  g.fillRect(0, 0, SW, SH);
+  g.fillStyle = '#fb923c';
+  g.beginPath(); g.arc(480, 95 + 8 * Math.sin(t * 0.8), 44, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.9)';
+  for (let i = 0; i < 3; i++) {
+    const x = ((i * 260 + t * (30 + i * 12)) % (SW + 240)) - 120;
+    const y = 50 + i * 38;
+    g.beginPath();
+    g.ellipse(x, y, 52, 18, 0, 0, Math.PI * 2);
+    g.ellipse(x + 34, y - 10, 34, 18, 0, 0, Math.PI * 2);
+    g.ellipse(x - 30, y - 6, 28, 14, 0, 0, Math.PI * 2);
+    g.fill();
   }
-  return c;
+  g.fillStyle = '#15803d';
+  g.beginPath(); g.moveTo(0, 300); g.lineTo(160, 170); g.lineTo(300, 280); g.lineTo(440, 150); g.lineTo(640, 290); g.lineTo(640, 360); g.lineTo(0, 360); g.fill();
+  g.fillStyle = '#166534';
+  g.beginPath(); g.moveTo(0, 340); g.lineTo(240, 250); g.lineTo(520, 330); g.lineTo(640, 300); g.lineTo(640, 360); g.lineTo(0, 360); g.fill();
+  // a bouncing ball, so there is always something moving
+  const bx = ((70 + t * 110) % (SW + 60)) - 30;
+  const by = 318 - Math.abs(Math.sin(t * 3.2)) * 120;
+  g.fillStyle = 'rgba(0,0,0,0.25)';
+  g.beginPath(); g.ellipse(bx, 336, 20, 5, 0, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#ef4444';
+  g.beginPath(); g.arc(bx, by, 18, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.6)';
+  g.beginPath(); g.arc(bx - 6, by - 6, 5, 0, Math.PI * 2); g.fill();
+}
+
+function drawNight(g, t) {
+  const sky = g.createLinearGradient(0, 0, 0, SH);
+  sky.addColorStop(0, '#1e1b4b');
+  sky.addColorStop(1, '#7c3aed');
+  g.fillStyle = sky;
+  g.fillRect(0, 0, SW, SH);
+  for (let i = 0; i < 60; i++) {
+    g.fillStyle = `rgba(255,255,255,${0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3 + i * 1.7))})`;
+    g.fillRect(hash(i) * SW, hash(i + 99) * 150, 2, 2);
+  }
+  g.fillStyle = '#f8fafc';
+  g.beginPath(); g.arc(520, 70, 30, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#1e1b4b';
+  g.beginPath(); g.arc(532, 62, 26, 0, Math.PI * 2); g.fill();
+  const blds = [[10, 170, 70], [90, 130, 55], [150, 190, 80], [240, 150, 60], [310, 110, 70], [390, 175, 65], [460, 135, 75], [545, 160, 90]];
+  blds.forEach(([x, top, w], bi) => {
+    g.fillStyle = '#0f172a';
+    g.fillRect(x, top, w, SH - top);
+    for (let y = top + 10; y < SH - 50; y += 18) {
+      for (let xx = x + 8; xx < x + w - 8; xx += 14) {
+        const on = hash(bi * 97 + xx * 3 + y) > 0.35 && (hash(Math.floor(t * 0.7) + xx + y) > 0.08);
+        if (on) { g.fillStyle = '#fde047'; g.fillRect(xx, y, 7, 9); }
+      }
+    }
+  });
+  g.fillStyle = '#334155';
+  g.fillRect(0, 318, SW, 42);
+  const cx = ((t * 150) % (SW + 120)) - 60;
+  g.fillStyle = '#e11d48';
+  g.fillRect(cx - 30, 312, 60, 18);
+  g.fillRect(cx - 18, 300, 34, 14);
+  g.fillStyle = 'rgba(253,224,71,0.85)';
+  g.beginPath(); g.moveTo(cx + 30, 318); g.lineTo(cx + 110, 306); g.lineTo(cx + 110, 334); g.fill();
+}
+
+/** Frame source for the demo clip at output height H (each caller gets its own canvases). */
+function demoProvider(H) {
+  const canvases = {};
+  const text = new TextCache();
+  const scene = (id) => {
+    if (!canvases[id]) { const c = document.createElement('canvas'); c.width = SW; c.height = SH; canvases[id] = { c, v: null }; }
+    return canvases[id];
+  };
+  return {
+    frame(layer) {
+      if (layer.kind === 'text') return { ...text.get(layer.clip, H, layer.reveal), key: `t:${layer.id}` };
+      const id = layer.media && layer.media.id;
+      if (id !== 'demoA' && id !== 'demoB') return null;
+      const e = scene(id);
+      const v = Math.round((layer.lt || 0) * 30);
+      if (e.v !== v) { (id === 'demoA' ? drawDay : drawNight)(e.c.getContext('2d'), v / 30); e.v = v; }
+      return { source: e.c, width: SW, height: SH, version: `${id}:${v}`, key: `demo:${id}` };
+    },
+  };
 }
 
 class Demo {
@@ -142,22 +209,19 @@ class Demo {
     this.canvas.width = DW;
     this.canvas.height = DH;
     this.comp = new Compositor(this.canvas);
-    this.samples = { demoA: sampleScene(false), demoB: sampleScene(true) };
-    this.text = new TextCache();
     this.thumbs = new Map();
     this.media = [
-      { id: 'demoA', type: 'image', width: DW, height: DH, duration: 5, path: 'demoA', name: 'A' },
-      { id: 'demoB', type: 'image', width: DW, height: DH, duration: 5, path: 'demoB', name: 'B' },
+      { id: 'demoA', type: 'image', width: SW, height: SH, duration: 10, path: 'demoA', name: 'Demo' },
+      { id: 'demoB', type: 'image', width: SW, height: SH, duration: 10, path: 'demoB', name: 'Demo' },
     ];
-    const self = this;
-    this.provider = {
-      frame(layer) {
-        if (layer.kind === 'text') return { ...self.text.get(layer.clip, DH, layer.reveal), key: `t:${layer.id}` };
-        const s = self.samples[layer.media.id];
-        return s ? { source: s, width: DW, height: DH, version: 1, key: `s:${layer.media.id}` } : null;
-      },
-    };
+    this.provider = demoProvider(DH);
   }
+
+  /** A frame source for rendering demos at another size (the main player uses this). */
+  providerFor(H) { return demoProvider(H); }
+
+  /** The demo scene for `hover` at loop time t. */
+  sceneAt(h, t) { return buildScene(this.build(h).p, t); }
 
   clip(id, out) {
     const c = makeMainClip(this.media.find((m) => m.id === id));
@@ -184,7 +248,7 @@ class Demo {
       case 'filter':
         A.adjust = { ...DEFAULT_ADJUST, ...FILTER_PRESETS[h.id] };
         p.tracks.main = [A];
-        return { p, win: null, still: 1 };
+        return { p, win: [0, 2.9], still: 1 };
       case 'text': {
         p.tracks.main = [A];
         const t = makeTextClip(0, h.preset, null, { text: h.preset || 'Text', duration: 3 });
@@ -193,6 +257,16 @@ class Demo {
         t.anim = { in: { type: 'pop', duration: 0.45 }, out: null, loop: null };
         p.tracks.text = [t];
         return { p, win: [0, 2.2], still: 1.4 };
+      }
+      case 'sticker': {
+        p.tracks.main = [A];
+        const t = makeSticker(h.emoji, 0, null);
+        t.duration = 3;
+        t.style = { ...t.style, fontSize: 420 };
+        t.transform = { ...DEFAULT_TRANSFORM };
+        t.anim = { in: { type: 'pop', duration: 0.45 }, out: null, loop: { type: 'pulse', duration: 1 } };
+        p.tracks.text = [t];
+        return { p, win: [0, 2.4], still: 1.2 };
       }
       case 'anim': {
         p.tracks.main = [A];

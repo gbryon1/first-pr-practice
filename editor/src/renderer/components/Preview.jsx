@@ -7,7 +7,7 @@ import { buildScene } from '../lib/scene.js';
 import { Compositor } from '../lib/gl/compositor.js';
 import { PreviewSources } from '../lib/sources.js';
 import { layoutText } from '../lib/draw.js';
-import { applyHover, loopTime } from '../lib/hover.js';
+import { applyHover, loopTime, getDemo } from '../lib/hover.js';
 
 const MAX_PREVIEW = 1280;
 
@@ -34,7 +34,8 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
   );
   const hoverSince = useRef(0);
   useEffect(() => { hoverSince.current = performance.now(); }, [hover]);
-  live.current = { project, time, playing, total, selectedId, pw, ph, editRegion, hoverState };
+  live.current = { project, time, playing, total, selectedId, pw, ph, editRegion, hoverState, hover };
+  const demoSrc = useRef(null);
 
   useEffect(() => {
     try {
@@ -67,6 +68,22 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
         setTime(t);
       }
       const src = sources.current;
+      // Hovering with no footage to try it on: play it on the built-in demo clip instead.
+      if (!s.playing && s.hover && !s.hoverState) {
+        const d = getDemo();
+        if (d) {
+          const { win, still } = d.build(s.hover);
+          const dt = win ? loopTime(win, hoverSince.current, now) : still;
+          if (!demoSrc.current || demoSrc.current.H !== s.ph) demoSrc.current = { H: s.ph, p: d.providerFor(s.ph) };
+          src.syncAll({ main: [], layers: [] }, { tracks: { audio: [] } }, 0, false);
+          comp.current.render(d.sceneAt(s.hover, dt), demoSrc.current.p, { W: s.pw, H: s.ph, background: 'black', toScreen: true });
+          window.__previewInfo = { t: dt, hover: 'demo', frame: comp.current.frame };
+          geo.current = new Map();
+          if (boxRef.current) boxRef.current.style.display = 'none';
+          if (regionRef.current) regionRef.current.style.display = 'none';
+          return;
+        }
+      }
       let proj = s.project;
       let rolling = s.playing && t < s.total;
       const hs = !s.playing && s.hoverState;
@@ -405,9 +422,9 @@ export default function Preview({ project, time, setTime, playing, setPlaying, t
             ))}
           </svg>
         )}
-        {!project.tracks.main.length && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
+        {!project.tracks.main.length && !hover && <div className="stage-empty">Import media and add it to the timeline to start editing</div>}
         {glError && <div className="stage-empty error">{glError}</div>}
-        {hoverState && !playing && <div className="preview-badge">Preview</div>}
+        {hover && !playing && <div className="preview-badge">{hoverState ? 'Preview on your video' : 'Demo'}</div>}
       </div>
       <div className="transport">
         <span className="tc">{fmtTime(time)}</span>
