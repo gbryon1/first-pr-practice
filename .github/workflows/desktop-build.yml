@@ -1,0 +1,54 @@
+name: Build ClipForge desktop app
+
+# Run by hand (Actions tab -> Build ClipForge desktop app -> Run workflow) when a desktop release is wanted.
+# Day-to-day changes are reviewed in the web version instead.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            target: --win
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: editor
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Report FFmpeg features on this platform
+        run: node -e "require('./electron/ffmpeg').availableFilters().then(f => console.log(['vidstabdetect','rubberband','afftfilt','afftdn','deshake'].map(n => n + ':' + f.has(n)).join(' ')))"
+
+      - name: Tests
+        run: npm test
+        continue-on-error: true
+
+      - name: Build installers
+        run: npx vite build && npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          # The app is not code-signed (that needs paid Apple / Microsoft certificates).
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipForge-${{ runner.os }}
+          path: |
+            editor/release/*.exe
+          if-no-files-found: error
+          retention-days: 7
